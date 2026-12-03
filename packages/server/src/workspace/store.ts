@@ -10,6 +10,8 @@ export interface SessionMessage {
   agent?: ChatAgent;
   content: string;
   ts: string;
+  /** Monotonic position in the conversation — user turn N, replies N+1. */
+  seq?: number;
   /** "note" renders as a saved-note chip instead of a text bubble. */
   kind?: "text" | "note";
   noteFile?: string;
@@ -184,6 +186,7 @@ export class WorkspaceStore {
   appendMessage(sessionId: string, msg: SessionMessage): ChatSession | undefined {
     const session = this.getSession(sessionId);
     if (!session) return undefined;
+    if (msg.seq === undefined) msg.seq = session.messages.length;
     session.messages.push(msg);
     session.messageCount = session.messages.length;
     session.updatedAt = new Date().toISOString();

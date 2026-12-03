@@ -65,6 +65,7 @@ export type ChatAgent = "assistant" | "builder" | "system";
 export interface AgentMessage {
   id: number;
   taskId: number | null;
+  sessionId?: string;
   agent: ChatAgent | "coordinator" | "strategist";
   content: string;
   createdAt: string;
@@ -86,6 +87,8 @@ export interface SessionMessage {
   agent?: ChatAgent;
   content: string;
   ts: string;
+  /** Monotonic position in the conversation — order by this, not timestamps. */
+  seq?: number;
   kind?: "text" | "note";
   noteFile?: string;
 }
@@ -194,8 +197,8 @@ export interface SubagentState {
   output: string;
 }
 
-/** Items rendered in the chat feed. */
+/** Items rendered in the chat feed. `seq` is the monotonic render order. */
 export type FeedItem =
-  | { kind: "user"; text: string; ts: string }
-  | { kind: "agent"; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string }
-  | { kind: "note"; title: string; file: string; ts: string };
+  | { kind: "user"; text: string; ts: string; seq: number }
+  | { kind: "agent"; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string; seq: number }
+  | { kind: "note"; title: string; file: string; ts: string; seq: number };

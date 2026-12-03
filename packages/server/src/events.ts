@@ -16,6 +16,8 @@ export type ServerEvent =
 export interface AgentMessagePayload {
   id: number;
   taskId: number | null;
+  /** Chat session this message belongs to — lets clients ignore other sessions' events. */
+  sessionId?: string;
   agent: "assistant" | "builder" | "coordinator" | "strategist" | "system";
   content: string;
   createdAt: string;

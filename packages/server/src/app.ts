@@ -304,7 +304,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
 
     const say = (agent: ChatAgent, content: string) => {
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
-      emitEvent({ type: "agent:message", message: msg });
+      emitEvent({ type: "agent:message", message: { ...msg, sessionId: session!.id } });
       workspace.appendMessage(session!.id, {
         role: "assistant",
         agent,

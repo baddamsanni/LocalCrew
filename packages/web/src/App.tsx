@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onServerEvent, streamChat } from "./api";
 import type { NavView } from "./components/Rail";
 import { Onboarding } from "./components/Onboarding";
@@ -46,6 +46,11 @@ export function App() {
   const [mode, setMode] = useState<Mode>("qa");
   const [paneOpen, setPaneOpen] = useState(false);
   const [subagents, setSubagents] = useState<SubagentState[]>([]);
+  // Monotonic feed ordering + run-scoped locks (sessionId/mode must not drift mid-turn).
+  const seqRef = useRef(0);
+  const runningRef = useRef(false);
+  const sessionRef = useRef<string | null>(null);
+  const nextSeq = () => seqRef.current++;
   const [dark, setDark] = useState(
     () =>
       localStorage.getItem("localcrew-theme") === "dark" ||
@@ -81,12 +86,14 @@ export function App() {
           return next;
         }
       }
-      return [...items, fn({ kind: "agent", agent, text: "", status: "thinking", ts: now() })];
+      return [...items, fn({ kind: "agent", agent, text: "", status: "thinking", ts: now(), seq: nextSeq() })];
     });
   };
 
   const mergePersistedMessage = useCallback(
-    (m: { agent: string; content: string; createdAt: string }) => {
+    (m: { agent: string; content: string; createdAt: string; sessionId?: string }) => {
+      // Ignore persisted messages belonging to a different chat session.
+      if (m.sessionId && m.sessionId !== sessionRef.current) return;
       const agent = toChatAgent(m.agent);
       setFeed((items) => {
         // Dedupe: the same persisted message can also arrive via run:done.
@@ -99,7 +106,7 @@ export function App() {
             return next;
           }
         }
-        return [...items, { kind: "agent", agent, text: m.content, status: "done", persisted: true, ts: m.createdAt }];
+        return [...items, { kind: "agent", agent, text: m.content, status: "done", persisted: true, ts: m.createdAt, seq: nextSeq() }];
       });
     },
     [],
@@ -126,6 +133,10 @@ export function App() {
   }, [entered, hw, settings, sessions]);
 
   // ---- Global SSE bus -------------------------------------------------------
+  useEffect(() => {
+    sessionRef.current = activeSessionId;
+  }, [activeSessionId]);
+
   useEffect(() => {
     return onServerEvent((evt) => {
       switch (evt.type) {
@@ -175,7 +186,7 @@ export function App() {
             setFeed((f) =>
               f.some((it) => it.kind === "note" && it.file === evt.note.file)
                 ? f
-                : [...f, { kind: "note", title: evt.note.title, file: evt.note.file, ts: now() }],
+                : [...f, { kind: "note", title: evt.note.title, file: evt.note.file, ts: now(), seq: nextSeq() }],
             );
           }
           break;
@@ -188,27 +199,32 @@ export function App() {
 
   // ---- Actions ---------------------------------------------------------------
   const newChat = useCallback(() => {
+    if (runningRef.current) return; // never yank the view mid-run
     setActiveSessionId(null);
     setFeed([]);
     setSubagents([]);
     setPaneOpen(false);
     setRunStatus(null);
     setView("chat");
+    seqRef.current = 0;
   }, []);
 
   const selectSession = useCallback(async (id: string) => {
+    if (runningRef.current) return; // never yank the view mid-run
     const { session } = await api.chat(id);
     setActiveSessionId(id);
     setMode(session.mode ?? "qa");
     setView("chat");
     setRunStatus(null);
+    seqRef.current = session.messages.length;
     setFeed(
-      session.messages.map<FeedItem>((m) => {
+      session.messages.map<FeedItem>((m, idx) => {
+        const seq = m.seq ?? idx;
         if (m.kind === "note") {
-          return { kind: "note", title: m.content.replace(/^Note saved: /, ""), file: m.noteFile ?? "", ts: m.ts };
+          return { kind: "note", title: m.content.replace(/^Note saved: /, ""), file: m.noteFile ?? "", ts: m.ts, seq };
         }
-        if (m.role === "user") return { kind: "user", text: m.content, ts: m.ts };
-        return { kind: "agent", agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts };
+        if (m.role === "user") return { kind: "user", text: m.content, ts: m.ts, seq };
+        return { kind: "agent", agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts, seq };
       }),
     );
     const arts = session.artifacts ?? [];
@@ -226,13 +242,20 @@ export function App() {
 
   const send = useCallback(
     (prompt: string) => {
-      setFeed((f) => [...f, { kind: "user", text: prompt, ts: now() }]);
+      // Lock the session + mode for the whole request lifecycle — nothing
+      // downstream may switch the active chat or flip the toggle mid-turn.
+      const lockedSession = activeSessionId;
+      const lockedMode = mode;
+      sessionRef.current = lockedSession;
+      runningRef.current = true;
+      setFeed((f) => [...f, { kind: "user", text: prompt, ts: now(), seq: nextSeq() }]);
       setRunning(true);
       setRunStatus(null);
-      if (mode === "builder") setSubagents([]);
-      void streamChat({ prompt, sessionId: activeSessionId ?? undefined, mode }, (evt) => {
+      if (lockedMode === "builder") setSubagents([]);
+      void streamChat({ prompt, sessionId: lockedSession ?? undefined, mode: lockedMode }, (evt) => {
         switch (evt.type) {
           case "run:started":
+            sessionRef.current = evt.sessionId;
             setActiveSessionId(evt.sessionId);
             break;
           case "run:status":
@@ -270,16 +293,17 @@ export function App() {
               setFeed((f) =>
                 f.some((it) => it.kind === "agent" && it.text === text)
                   ? f
-                  : [...f, { kind: "agent", agent: "system", text, status: "done", persisted: true, ts: now() }],
+                  : [...f, { kind: "agent", agent: "system", text, status: "done", persisted: true, ts: now(), seq: nextSeq() }],
               );
             }
             break;
         }
       })
         .catch((e) => {
-          setFeed((f) => [...f, { kind: "agent", agent: "system", text: String(e), status: "done", persisted: true, ts: now() }]);
+          setFeed((f) => [...f, { kind: "agent", agent: "system", text: String(e), status: "done", persisted: true, ts: now(), seq: nextSeq() }]);
         })
         .finally(() => {
+          runningRef.current = false;
           setRunning(false);
           setRunStatus(null);
         });

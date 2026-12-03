@@ -51,14 +51,17 @@ export function ChatFeed({
     ref.current?.scrollTo({ top: ref.current.scrollHeight });
   }, [items, runStatus]);
 
-  if (items.length === 0 && !runStatus) {
+  // Order strictly by the monotonic sequence index — never by clocks.
+  const ordered = [...items].sort((a, b) => a.seq - b.seq);
+
+  if (ordered.length === 0 && !runStatus) {
     return <div className="flex h-full items-center justify-center px-6">{empty}</div>;
   }
 
   return (
     <div ref={ref} className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
-        {items.map((item, i) => {
+        {ordered.map((item, i) => {
           if (item.kind === "user") {
             return (
               <div key={i} className="flex justify-end">
