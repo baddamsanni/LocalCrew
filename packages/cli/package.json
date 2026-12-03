@@ -1,0 +1,30 @@
+{
+  "name": "localcrew",
+  "version": "0.1.0",
+  "description": "Zero-dependency local multi-agent desktop web app — one command, local GGUF models, no Ollama/Docker",
+  "type": "module",
+  "bin": {
+    "localcrew": "bin/localcrew.js"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node bin/localcrew.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@localcrew/server": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.0"
+  }
+}

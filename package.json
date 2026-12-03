@@ -1,0 +1,26 @@
+{
+  "name": "localcrew",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency, one-command local multi-agent desktop web app powered by local GGUF models",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w @localcrew/server\" \"npm run dev -w @localcrew/web\"",
+    "build": "npm run build -w @localcrew/web && npm run build -w @localcrew/server && npm run build -w @localcrew/cli",
+    "start": "node packages/cli/bin/localcrew.js",
+    "test": "npm run test -w @localcrew/server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "overrides": {
+    "tar": "^8.1.2"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

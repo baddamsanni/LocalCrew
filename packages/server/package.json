@@ -1,0 +1,32 @@
+{
+  "name": "@localcrew/server",
+  "version": "0.1.0",
+  "description": "Local HTTP/SSE backend: hardware detection, GGUF downloader, node-llama-cpp runtime, SQLite persistence",
+  "type": "module",
+  "main": "./dist/api.js",
+  "exports": {
+    ".": "./dist/api.js"
+  },
+  "files": [
+    "dist",
+    "public"
+  ],
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json && node scripts/copy-web.mjs",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "node-llama-cpp": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}
