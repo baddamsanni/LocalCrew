@@ -106,6 +106,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       if (chatId === undefined) throw new Error("No Telegram chat is paired yet");
       await telegram.sendDocument(chatId, filePath, caption);
     },
+    backupDir: () => path.join(workspace.dir, "backups"),
   });
 
   const connectorState = (): ConnectorStatePayload => {

@@ -19,6 +19,21 @@ const MAX_WALK_ENTRIES = 5000;
 const MAX_DEPTH = 5;
 const SKIP_DIRS = new Set(["node_modules", ".git", ".Trash", "Library"]);
 
+const escXml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+const unescXml = (s: string) =>
+  s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+/** Extract the concatenated <w:t> text of every <w:p> paragraph. */
+function paragraphTexts(docXml: string): string[] {
+  const paras: string[] = [];
+  for (const pm of docXml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)) {
+    const runs = [...pm[0].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)];
+    paras.push(runs.map((r) => unescXml(r[1])).join(""));
+  }
+  return paras;
+}
+
 export function expandHome(p: string): string {
   if (p === "~" || p.startsWith("~/")) return path.join(os.homedir(), p.slice(1));
   return p;
@@ -38,6 +53,8 @@ export class LocalMacTools {
       isLocalBrain: () => boolean;
       /** Deliver a document to the paired Telegram chat. */
       sendDocument?: (filePath: string, caption?: string) => Promise<void>;
+      /** Folder for automatic pre-edit backups (workspace/backups). */
+      backupDir?: () => string;
     },
   ) {}
 
@@ -134,6 +151,143 @@ export class LocalMacTools {
     }
   }
 
+  // ---- Word (.docx) tools ---------------------------------------------------
+
+  /** Read a .docx: clean text via mammoth + a paragraph-index outline via jszip. */
+  async readWordDoc({ path: p }: { path: string }): Promise<ToolResult> {
+    const err = this.requireAllowed(p);
+    if (err) return { ok: false, error: err };
+    const resolved = path.resolve(expandHome(p));
+    if (!resolved.toLowerCase().endsWith(".docx")) return { ok: false, error: `${resolved} is not a .docx file` };
+    try {
+      const mammoth = (await import("mammoth")).default;
+      const { value: text } = await mammoth.extractRawText({ path: resolved });
+      const JSZip = (await import("jszip")).default;
+      const zip = await JSZip.loadAsync(fs.readFileSync(resolved));
+      const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+      const paras = paragraphTexts(docXml);
+      const outline = paras.map((t, i) => `[${i}] ${t.replace(/\s+/g, " ").slice(0, 140)}`).join("\n");
+      return {
+        ok: true,
+        result: `--- ${resolved} (${paras.length} paragraphs) ---\n${text.trim()}\n\nParagraph index:\n${outline}`,
+      };
+    } catch (e) {
+      return { ok: false, error: `Cannot read ${resolved}: ${e instanceof Error ? e.message : e}` };
+    }
+  }
+
+  /**
+   * Edit a .docx in place via jszip: exact text replacements inside
+   * word/document.xml (run-level first, paragraph-merge fallback) plus optional
+   * appended paragraphs — original styles/layout preserved. Always writes a
+   * timestamped backup under workspace/backups first.
+   */
+  async editWordDoc({
+    path: p,
+    replacements = [],
+    appendParagraphs = [],
+    saveAsNewFile,
+  }: {
+    path: string;
+    replacements?: Array<{ find: string; replace: string }>;
+    appendParagraphs?: string[];
+    saveAsNewFile?: boolean | string;
+  }): Promise<ToolResult> {
+    const err = this.requireAllowed(p);
+    if (err) return { ok: false, error: err };
+    const resolved = path.resolve(expandHome(p));
+    if (!resolved.toLowerCase().endsWith(".docx")) return { ok: false, error: `${resolved} is not a .docx file` };
+    if (!replacements.length && !appendParagraphs.length) {
+      return { ok: false, error: "Nothing to do — pass replacements[] and/or appendParagraphs[]" };
+    }
+
+    try {
+      // Safety backup before touching the original.
+      const backupDir = this.opts.backupDir?.();
+      let backupPath: string | undefined;
+      if (backupDir) {
+        fs.mkdirSync(backupDir, { recursive: true });
+        backupPath = path.join(
+          backupDir,
+          `${new Date().toISOString().replace(/[:.]/g, "-")}-${path.basename(resolved)}`,
+        );
+        fs.copyFileSync(resolved, backupPath);
+      }
+
+      const JSZip = (await import("jszip")).default;
+      const zip = await JSZip.loadAsync(fs.readFileSync(resolved));
+      const file = zip.file("word/document.xml");
+      if (!file) return { ok: false, error: `${resolved} has no word/document.xml (not a valid .docx)` };
+      let docXml = await file.async("string");
+
+      const summary: string[] = [];
+      for (const r of replacements) {
+        if (typeof r?.find !== "string" || !r.find) continue;
+        const findEsc = escXml(r.find);
+        let count = 0;
+
+        // Pass 1: run-level replace (keeps inline formatting intact).
+        docXml = docXml.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full, inner: string) => {
+          if (!inner.includes(findEsc)) return full;
+          count++;
+          return full.replace(inner, inner.split(findEsc).join(escXml(r.replace ?? "")));
+        });
+
+        // Pass 2: paragraph-merge fallback for finds split across runs.
+        if (count === 0) {
+          docXml = docXml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
+            const runs = [...para.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)];
+            if (!runs.length) return para;
+            const text = runs.map((m) => unescXml(m[1])).join("");
+            if (!text.includes(r.find)) return para;
+            count++;
+            const merged = text.split(r.find).join(r.replace ?? "");
+            let first = true;
+            return para.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full) => {
+              if (!first) return full.replace(/<w:t([^>]*)>[\s\S]*?<\/w:t>/, "<w:t$1></w:t>");
+              first = false;
+              return full.replace(
+                /<w:t([^>]*)>[\s\S]*?<\/w:t>/,
+                `<w:t$1${/xml:space/.test(full) ? "" : ' xml:space="preserve"'}>${escXml(merged)}</w:t>`,
+              );
+            });
+          });
+        }
+        summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
+      }
+
+      if (appendParagraphs.length) {
+        const paras = appendParagraphs
+          .map((t) => `<w:p><w:r><w:t xml:space="preserve">${escXml(t)}</w:t></w:r></w:p>`)
+          .join("");
+        if (docXml.includes("<w:sectPr")) docXml = docXml.replace(/<w:sectPr/, `${paras}<w:sectPr`);
+        else docXml = docXml.replace(/<\/w:body>/, `${paras}</w:body>`);
+        summary.push(`appended ${appendParagraphs.length} paragraph${appendParagraphs.length === 1 ? "" : "s"}`);
+      }
+
+      // Output target.
+      let target = resolved;
+      if (saveAsNewFile) {
+        const name =
+          typeof saveAsNewFile === "string"
+            ? saveAsNewFile
+            : `${path.basename(resolved, ".docx")}-edited.docx`;
+        target = path.resolve(expandHome(name));
+        if (!target.toLowerCase().endsWith(".docx")) target += ".docx";
+        if (!this.isAllowed(target)) return { ok: false, error: `Target is outside the approved folders: ${target}` };
+      }
+
+      zip.file("word/document.xml", docXml);
+      const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+      fs.writeFileSync(target, out);
+      summary.unshift(`wrote ${target}`);
+      if (backupPath) summary.push(`backup: ${backupPath}`);
+      return { ok: true, result: summary.join("\n") };
+    } catch (e) {
+      return { ok: false, error: `Edit failed for ${resolved}: ${e instanceof Error ? e.message : e}` };
+    }
+  }
+
   /** Dispatch one parsed tool call — gate + allowlist enforced here. */
   async execute(call: ToolCall): Promise<ToolResult> {
     const gate = this.requireLocalBrain();
@@ -152,6 +306,22 @@ export class LocalMacTools {
             path: String(call.args.path ?? ""),
             caption: call.args.caption ? String(call.args.caption) : undefined,
           });
+        case "read_word_doc":
+          return await this.readWordDoc({ path: String(call.args.path ?? "") });
+        case "edit_word_doc":
+          return await this.editWordDoc({
+            path: String(call.args.path ?? ""),
+            replacements: Array.isArray(call.args.replacements)
+              ? (call.args.replacements as Array<{ find: string; replace: string }>)
+              : [],
+            appendParagraphs: Array.isArray(call.args.appendParagraphs)
+              ? (call.args.appendParagraphs as unknown[]).map(String)
+              : [],
+            saveAsNewFile:
+              typeof call.args.saveAsNewFile === "string" || typeof call.args.saveAsNewFile === "boolean"
+                ? call.args.saveAsNewFile
+                : undefined,
+          });
         default:
           return { ok: false, error: `Unknown tool: ${call.name}` };
       }
@@ -168,6 +338,8 @@ export class LocalMacTools {
       '<<tool:search_local_files {"query":"resume", "directory":"~/Desktop"}>>\n' +
       '<<tool:read_local_file {"path":"~/Desktop/notes.md"}>>\n' +
       '<<tool:send_file_to_telegram {"path":"~/Desktop/resume.pdf", "caption":"Here you go"}>>\n' +
+      '<<tool:read_word_doc {"path":"~/Documents/report.docx"}>>\n' +
+      '<<tool:edit_word_doc {"path":"~/Documents/report.docx", "replacements":[{"find":"Draft","replace":"Final"}], "appendParagraphs":["Added by localcrew"], "saveAsNewFile":"report-v2.docx"}>>\n' +
       "Never claim you read or sent a file unless a tool result confirms it."
     );
   }

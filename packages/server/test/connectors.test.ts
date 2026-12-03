@@ -102,3 +102,105 @@ describe("tool markers", () => {
     expect(parseToolCalls("<<tool:x {broken>>")).toEqual([]);
   });
 });
+
+describe("LocalMacTools — .docx tools", () => {
+  let docxPath: string;
+  let backupDir: string;
+  let docTools: LocalMacTools;
+
+  const makeDocx = async (file: string, parasXml: string) => {
+    const JSZip = (await import("jszip")).default;
+    const zip = new JSZip();
+    zip.file("[Content_Types].xml", `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+    zip.folder("_rels")!.file(".rels", `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+    zip.folder("word")!.file("document.xml", `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${parasXml}<w:sectPr/></w:body></w:document>`);
+    fs.writeFileSync(file, await zip.generateAsync({ type: "nodebuffer" }));
+  };
+
+  beforeEach(async () => {
+    backupDir = path.join(dir, "backups");
+    docxPath = path.join(allowed, "report.docx");
+    // "Hello Draft World" split across two runs to exercise the merge fallback.
+    await makeDocx(
+      docxPath,
+      `<w:p><w:r><w:t>Hello Dr</w:t></w:r><w:r><w:t>aft World</w:t></w:r></w:p>` +
+        `<w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p>`,
+    );
+    docTools = new LocalMacTools({
+      allowedPaths: () => [allowed],
+      isLocalBrain: () => isLocal,
+      backupDir: () => backupDir,
+    });
+  });
+
+  it("read_word_doc extracts text + a paragraph index", async () => {
+    const r = await docTools.execute({ name: "read_word_doc", args: { path: docxPath } });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("Hello Draft World");
+    expect(r.result).toContain("[0]");
+    expect(r.result).toContain("[1] Second paragraph");
+  });
+
+  it("edit_word_doc replaces across runs, backs up, and stays a valid docx", async () => {
+    const r = await docTools.execute({
+      name: "edit_word_doc",
+      args: {
+        path: docxPath,
+        replacements: [{ find: "Draft World", replace: "Final World" }],
+        appendParagraphs: ["Signed by localcrew"],
+      },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("1 replacement");
+
+    // Backup of the original exists under the backups dir.
+    const backups = fs.readdirSync(backupDir).filter((f) => f.endsWith("report.docx"));
+    expect(backups).toHaveLength(1);
+
+    // The edited archive re-opens and contains the new text + appended para.
+    const JSZip = (await import("jszip")).default;
+    const zip = await JSZip.loadAsync(fs.readFileSync(docxPath));
+    const xml = await zip.file("word/document.xml")!.async("string");
+    expect(xml).toContain("Final World");
+    expect(xml).not.toContain("Draft World");
+    expect(xml).toContain("Signed by localcrew");
+    const paras = [...xml.matchAll(/<w:p\b/g)];
+    expect(paras.length).toBe(3);
+
+    // mammoth can still read it (archive not corrupted).
+    const mammoth = (await import("mammoth")).default;
+    const { value } = await mammoth.extractRawText({ path: docxPath });
+    expect(value).toContain("Hello Final World");
+  });
+
+  it("refuses to edit outside approved folders and honors saveAsNewFile", async () => {
+    const bad = await docTools.execute({
+      name: "edit_word_doc",
+      args: { path: path.join(outside, "x.docx"), replacements: [{ find: "a", replace: "b" }] },
+    });
+    expect(bad.ok).toBe(false);
+
+    const r = await docTools.execute({
+      name: "edit_word_doc",
+      args: {
+        path: docxPath,
+        replacements: [{ find: "Second", replace: "Updated" }],
+        saveAsNewFile: path.join(allowed, "report-v2.docx"),
+      },
+    });
+    expect(r.ok).toBe(true);
+    // Original untouched; the copy has the edit.
+    const JSZip = (await import("jszip")).default;
+    const origXml = await (await JSZip.loadAsync(fs.readFileSync(docxPath))).file("word/document.xml")!.async("string");
+    const newXml = await (await JSZip.loadAsync(fs.readFileSync(path.join(allowed, "report-v2.docx")))).file("word/document.xml")!.async("string");
+    expect(origXml).toContain("Second paragraph");
+    expect(newXml).toContain("Updated paragraph");
+  });
+
+  it("gates .docx tools behind the local brain like every other tool", async () => {
+    isLocal = false;
+    const r = await docTools.execute({ name: "read_word_doc", args: { path: docxPath } });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("local GGUF");
+  });
+});
