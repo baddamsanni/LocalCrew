@@ -1,8 +1,16 @@
 import type {
   AgentMessage,
+  AppSettings,
+  ChatSession,
+  ChatSessionMeta,
+  CrewEvent,
   HardwareResponse,
   ModelCard,
   ModelSelection,
+  Note,
+  NoteMeta,
+  ProviderId,
+  ProviderInfo,
   ServerEvent,
   Task,
 } from "./types";
@@ -28,12 +36,78 @@ export const api = {
   downloadModel: (modelId: string) => post<{ ok: boolean }>("/api/models/download", { modelId }),
   switchModel: (modelId: string) => post<{ ok: boolean; active: string }>("/api/models/switch", { modelId }),
   unloadModel: () => post<{ ok: boolean }>("/api/models/unload", {}),
+
+  providers: () => fetch("/api/provider").then(json<{ active: ProviderId; providers: ProviderInfo[] }>),
+  setProvider: (id: ProviderId) => post<{ ok: boolean; active: ProviderId; providers: ProviderInfo[] }>("/api/provider", { id }),
+
+  settings: () => fetch("/api/settings").then(json<AppSettings>),
+  saveSettings: (body: {
+    openrouterApiKey?: string;
+    openrouterModel?: string;
+    openrouterBaseUrl?: string;
+    workspaceDir?: string;
+  }) => post<{ ok: boolean }>("/api/settings", body),
+
+  chats: () => fetch("/api/chats").then(json<{ sessions: ChatSessionMeta[] }>),
+  chat: (id: string) => fetch(`/api/chats/${id}`).then(json<{ session: ChatSession }>),
+  deleteChat: (id: string) => fetch(`/api/chats/${id}`, { method: "DELETE" }).then(json<{ ok: boolean }>),
+
+  notes: (query: { q?: string; tag?: string; date?: string }) => {
+    const params = new URLSearchParams(
+      Object.fromEntries(Object.entries(query).filter(([, v]) => v)) as Record<string, string>,
+    );
+    return fetch(`/api/notes?${params}`).then(json<{ notes: NoteMeta[]; tags: string[]; dir: string }>);
+  },
+  note: (file: string) => fetch(`/api/notes/${encodeURIComponent(file)}`).then(json<{ note: Note }>),
+  revealWorkspace: () => post<{ ok: boolean; dir: string }>("/api/workspace/reveal", {}),
+
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),
-  chat: (prompt: string, taskId?: number) => post<{ task: Task }>("/api/chat", { prompt, taskId }),
 };
 
-/** Subscribe to the server-sent event stream. Returns an unsubscribe fn. */
+/**
+ * POST /api/chat/stream — parses the run-scoped SSE stream from the
+ * 3-agent orchestrator. `onEvent` fires per CrewEvent; resolves on stream end.
+ */
+export async function streamChat(
+  body: { prompt: string; sessionId?: string },
+  onEvent: (evt: CrewEvent) => void,
+): Promise<void> {
+  const res = await fetch("/api/chat/stream", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `HTTP ${res.status}`);
+  }
+  if (!res.body) return;
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      for (const line of frame.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        try {
+          onEvent(JSON.parse(line.slice(5)) as CrewEvent);
+        } catch {
+          /* ignore malformed frames */
+        }
+      }
+    }
+  }
+}
+
+/** Subscribe to the global SSE bus. Returns an unsubscribe fn. */
 export function onServerEvent(cb: (evt: ServerEvent) => void): () => void {
   const es = new EventSource("/api/events");
   es.onmessage = (e) => {

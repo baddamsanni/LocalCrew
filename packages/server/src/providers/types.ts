@@ -1,0 +1,29 @@
+import type { GbnfJsonSchema } from "node-llama-cpp";
+import type { ChatMessage } from "../engine.js";
+
+export interface TurnOptions {
+  /** Role prompt for this agent. */
+  systemPrompt: string;
+  /** Conversation / handoff history for this turn. */
+  messages: ChatMessage[];
+  /** Optional JSON Schema constraining the response format. */
+  jsonSchema?: GbnfJsonSchema;
+  /** Streaming callback for raw output tokens. */
+  onToken?: (text: string) => void;
+  /** Soft cap on generated tokens. */
+  maxTokens?: number;
+}
+
+/** One interchangeable "brain" for the crew: local GGUF or remote API. */
+export interface LLMProvider {
+  id: "local" | "openrouter";
+  /** Human-readable label shown in the top bar. */
+  label: string;
+  /** Short descriptor of the concrete model, e.g. "Gemma 3 12B" or "google/gemma-3-27b-it". */
+  modelName: string;
+  /** Whether this provider can run a turn right now. */
+  isReady(): boolean;
+  /** Why `isReady()` is false, for UI hints. */
+  readyHint(): string | undefined;
+  generateTurn(opts: TurnOptions): Promise<string>;
+}

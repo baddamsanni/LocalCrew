@@ -12,7 +12,7 @@
   },
   "scripts": {
     "dev": "concurrently -n server,web -c blue,magenta \"npm run dev -w @localcrew/server\" \"npm run dev -w @localcrew/web\"",
-    "build": "npm run build -w @localcrew/web && npm run build -w @localcrew/server && npm run build -w @localcrew/cli",
+    "build": "npm run build -w @localcrew/web && npm run build -w @localcrew/server && npm run build -w localcrew",
     "start": "node packages/cli/bin/localcrew.js",
     "test": "npm run test -w @localcrew/server",
     "typecheck": "npm run typecheck --workspaces --if-present"

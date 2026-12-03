@@ -1,14 +1,16 @@
 # localcrew
 
 A zero-dependency, one-command local multi-agent desktop web app. `npx localcrew`
-detects your hardware, downloads the right local GGUF model, loads it with
-`node-llama-cpp`, and opens a 3-agent workspace in your browser — no Ollama,
-no Docker, no Python, no sign-ins.
+detects your hardware, downloads the right local GGUF model (or connects an
+OpenRouter/OpenAI-compatible API key), loads it with `node-llama-cpp`, and opens
+a LibreChat-style 3-agent workspace in your browser — no Ollama, no Docker, no
+MongoDB, no Python, no sign-ins.
 
 ```
-[ npx localcrew ] → detect hardware → pick & download GGUF → load once →
-3 agents (Coordinator / Strategist / Builder) share the single model via
-role-prompt handoffs → live web UI on localhost
+[ npx localcrew ] → detect hardware → pick brain (local GGUF or API key)
+→ 3 agents (Coordinator → Strategist → Builder) share one provider
+→ live token streaming over SSE → chats + agent notes persist to
+~/.localcrew/workspace/
 ```
 
 ## Quickstart
@@ -32,8 +34,38 @@ Requires Node.js ≥ 22.13 (uses built-in `node:sqlite` — zero native deps).
 | Package             | Purpose |
 |---------------------|---------|
 | `packages/cli`      | `npx` entrypoint. Initializes `~/.localcrew/`, finds a free port (4123+), starts the server, opens the browser. Flags: `--port=`, `--no-browser`. |
-| `packages/server`   | Fastify + SSE backend. Hardware detection, RAM-based model tier matrix, resumable HF GGUF downloader, embedded `node-llama-cpp` engine, SQLite persistence. |
-| `packages/web`      | React + Vite + Tailwind UI: onboarding (hardware card + model picker + live download progress), top-bar model switcher, 3-agent workspace shell. |
+| `packages/server`   | Fastify + SSE backend. Hardware detection, RAM-based model tier matrix, resumable HF GGUF downloader, hybrid `LLMProvider` layer (local `node-llama-cpp` + OpenRouter), 3-agent orchestrator, filesystem workspace, SQLite persistence. |
+| `packages/web`      | React + Vite + Tailwind + Lucide UI styled after LibreChat: collapsible rail (chats + notes nav), top-bar brain & model selectors, streaming agent feed with handoff cards, dark/light mode, setup modal, notes browser. |
+
+## The crew
+
+Every prompt runs a sequential crew over the active `LLMProvider`:
+
+1. **Coordinator** — interprets the request; asks *one* clarifying question only if critical info is missing; otherwise emits a JSON plan (`title`, `tags`, `subtasks`) via grammar/schema-constrained output.
+2. **Strategist** — turns the plan into a crisp execution brief (angles, edge cases, acceptance criteria).
+3. **Builder** — produces the concrete deliverable.
+4. **Coordinator** — synthesizes the final human-friendly answer.
+
+All agent status, token streams, and handoff cards stream live over
+`POST /api/chat/stream`; durable artifacts go over the `GET /api/events` bus.
+
+## Hybrid brains
+
+- **Local:** one `.gguf` loaded via `node-llama-cpp`, hot-swappable.
+- **OpenRouter / OpenAI-compatible:** API key + model id + base URL stored in
+  `~/.localcrew/config.json` (set in the UI Settings modal). Switch brains any
+  time from the top-bar selector — no restart needed.
+
+## Local workspace
+
+`~/.localcrew/workspace/` (customizable in Settings):
+
+- `chats/` — every conversation persisted as JSON + index; sessions reload into
+  the left rail automatically.
+- `notes/YYYY-MM-DD-<slug>.md` — after every completed crew run, a Markdown note
+  with YAML frontmatter (`title`, `date`, `agents_involved`, `model_used`,
+  `session_id`, `tags`) is saved automatically and browsable in the Notes view
+  (search, tag/date filters, copy/export, reveal-in-folder).
 
 ## Model tier matrix
 
@@ -51,20 +83,22 @@ update `url` / `fileName` / `sha256` there.
 ## API sketch
 
 - `GET /api/hardware` — specs + tier selection + model cards
-- `GET /api/events` — SSE stream (download progress, engine status, agent feed, task updates)
-- `POST /api/models/download` `{ modelId }` — resumable download
-- `POST /api/models/switch` `{ modelId }` — hot-swap the loaded model
-- `GET/POST /api/tasks`, `PATCH /api/tasks/:id`
-- `POST /api/chat` `{ prompt }` — Step-1 placeholder orchestration (real Coordinator turn once a model is loaded; full 3-agent loop in Step 2)
+- `GET /api/events` — global SSE bus (downloads, engine, agent messages, tasks, chats, notes, providers)
+- `POST /api/chat/stream` — run the crew; response is a run-scoped SSE stream
+- `GET/POST /api/provider` — list/switch brains · `GET/POST /api/settings`
+- `POST /api/models/download` / `switch` / `unload`
+- `GET /api/chats` · `GET/DELETE /api/chats/:id`
+- `GET /api/notes?q=&tag=&date=` · `GET /api/notes/:file` · `POST /api/workspace/reveal`
+- `GET /api/tasks` · `PATCH /api/tasks/:id` · `GET /api/messages`
 
 ## Environment
 
-- `LOCALCREW_HOME` — workspace dir (default `~/.localcrew`)
+- `LOCALCREW_HOME` — state dir (default `~/.localcrew`)
 - `LOCALCREW_PORT` — preferred port (default `4123`)
 - `LOCALCREW_NO_BROWSER=1` — don't auto-open the browser
 
 ## Tests
 
 ```bash
-npm test   # vitest — RAM/model-selection rules + DB layer
+npm test   # vitest — tier matrix, DB, orchestrator state machine, workspace persistence
 ```

@@ -7,7 +7,11 @@ export type ServerEvent =
   | { type: "download:error"; modelId: string; error: string }
   | { type: "engine:status"; status: "idle" | "preparing" | "loading" | "ready" | "error"; modelId?: string; detail?: string }
   | { type: "agent:message"; message: AgentMessagePayload }
-  | { type: "task:updated"; task: TaskPayload };
+  | { type: "task:updated"; task: TaskPayload }
+  | { type: "chat:saved"; session: ChatSessionMetaPayload }
+  | { type: "chat:deleted"; sessionId: string }
+  | { type: "note:created"; note: NoteMetaPayload }
+  | { type: "provider:updated"; providers: ProviderInfoPayload[] };
 
 export interface AgentMessagePayload {
   id: number;
@@ -17,10 +21,41 @@ export interface AgentMessagePayload {
   createdAt: string;
 }
 
+/** Wire copies of workspace/provider records (avoid import cycles). */
+export interface ChatSessionMetaPayload {
+  id: string;
+  title: string;
+  provider: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface NoteMetaPayload {
+  file: string;
+  title: string;
+  date: string;
+  agents: string[];
+  model: string;
+  sessionId: string;
+  tags: string[];
+  excerpt: string;
+}
+
+export interface ProviderInfoPayload {
+  id: "local" | "openrouter";
+  label: string;
+  modelName: string;
+  ready: boolean;
+  readyHint?: string;
+  active: boolean;
+}
+
 export interface TaskPayload {
   id: number;
   title: string;
-  status: "queued" | "running" | "done" | "failed";
+  status: "queued" | "running" | "waiting" | "done" | "failed";
   createdAt: string;
   updatedAt: string;
 }

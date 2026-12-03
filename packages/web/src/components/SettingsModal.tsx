@@ -1,0 +1,112 @@
+import { useState } from "react";
+import { api } from "../api";
+import type { AppSettings } from "../types";
+
+interface Props {
+  settings: AppSettings;
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+export function SettingsModal({ settings, onClose, onSaved }: Props) {
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState(settings.openrouter.model);
+  const [baseUrl, setBaseUrl] = useState(settings.openrouter.baseUrl);
+  const [workspaceDir, setWorkspaceDir] = useState(settings.workspaceDir);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.saveSettings({
+        ...(apiKey ? { openrouterApiKey: apiKey } : {}),
+        openrouterModel: model,
+        openrouterBaseUrl: baseUrl,
+        ...(workspaceDir !== settings.workspaceDir ? { workspaceDir } : {}),
+      });
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 shadow-2xl dark:bg-zinc-900"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className="text-lg font-semibold">Settings</h2>
+
+        <section className="mt-5">
+          <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">External API (OpenRouter)</h3>
+          <label className="mt-3 block text-sm text-zinc-400">
+            API key {settings.openrouter.hasKey && <span className="text-zinc-500">(saved {settings.openrouter.keyPreview})</span>}
+          </label>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={settings.openrouter.hasKey ? "••••••••" : "sk-or-…"}
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+          <label className="mt-3 block text-sm text-zinc-400">Model ID</label>
+          <input
+            type="text"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="google/gemma-3-27b-it"
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+          <p className="mt-1 text-xs text-zinc-600">e.g. google/gemma-3-27b-it, anthropic/claude-sonnet-4, openai/gpt-4o</p>
+          <label className="mt-3 block text-sm text-zinc-400">Base URL (OpenAI-compatible)</label>
+          <input
+            type="text"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+        </section>
+
+        <section className="mt-5">
+          <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">Workspace folder</h3>
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              type="text"
+              value={workspaceDir}
+              onChange={(e) => setWorkspaceDir(e.target.value)}
+              className="flex-1 rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+            />
+            <button
+              onClick={() => void api.revealWorkspace()}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+            >
+              Reveal
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-zinc-600">Chats + notes are stored here. Changing the path applies on restart.</p>
+        </section>
+
+        {error && <p className="mt-4 text-sm text-red-400">{error}</p>}
+
+        <div className="mt-6 flex justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg border border-zinc-300 px-4 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">
+            Cancel
+          </button>
+          <button
+            onClick={() => void save()}
+            disabled={saving}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

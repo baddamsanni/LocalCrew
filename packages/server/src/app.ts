@@ -3,16 +3,22 @@ import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fs from "node:fs";
+import { ConfigStore, type ProviderId } from "./config.js";
 import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
 import { Engine } from "./engine.js";
-import { emitEvent, onEvent, type AgentMessagePayload } from "./events.js";
+import { emitEvent, onEvent, type AgentMessagePayload, type TaskPayload } from "./events.js";
 import { detectHardware, type HardwareSpecs } from "./hardware.js";
 import { getModelById } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
+import { openPath } from "./openPath.js";
+import { runCrew, type CrewEvent } from "./orchestrator/orchestrator.js";
 import { ensureDirs, MODELS_DIR } from "./paths.js";
+import { ProviderManager } from "./providers/manager.js";
+import { WorkspaceStore, type SessionMessage } from "./workspace/store.js";
 
 export interface ServerOptions {
+  homeDir?: string;
   dbPath?: string;
   modelsDir?: string;
   webRoot?: string;
@@ -23,37 +29,36 @@ export interface BuildResult {
   db: AppDb;
   engine: Engine;
   downloader: Downloader;
+  providers: ProviderManager;
+  workspace: WorkspaceStore;
+  config: ConfigStore;
 }
 
-const AGENTS = ["coordinator", "strategist", "builder"] as const;
-
-function agentSystemPrompt(agent: (typeof AGENTS)[number]): string {
-  switch (agent) {
-    case "coordinator":
-      return "You are the Coordinator agent. Understand the user's request, break it into concrete subtasks for the Strategist and Builder agents, then synthesize their output into a final answer. Be concise and structured.";
-    case "strategist":
-      return "You are the Strategist agent. Analyze the task, research the problem space, and produce a concrete step-by-step plan for the Builder agent. Be concise and structured.";
-    case "builder":
-      return "You are the Builder agent. Execute the plan and produce the final deliverable for the user. Be concrete and complete.";
-  }
-}
+const SSE_HEADERS = {
+  "content-type": "text/event-stream",
+  "cache-control": "no-cache",
+  connection: "keep-alive",
+  "access-control-allow-origin": "*",
+};
 
 export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult> {
   ensureDirs();
   const db = new AppDb(opts.dbPath);
   const engine = new Engine();
   const downloader = new Downloader();
+  const config = new ConfigStore(opts.homeDir);
+  const workspace = new WorkspaceStore(config.get().workspaceDir);
+  const providers = new ProviderManager(config, engine, () => db.getActiveModel()?.id);
   const modelsDir = opts.modelsDir ?? MODELS_DIR;
 
   let cachedHardware: HardwareSpecs | undefined;
   const hardware = async () => (cachedHardware ??= await detectHardware());
-
-  const app = Fastify({ logger: false });
   const tierInput = async () => {
     const h = await hardware();
     return { totalRamGb: h.totalRamGb, isAppleSilicon: h.isAppleSilicon };
   };
 
+  const app = Fastify({ logger: false });
   const modelsDirPath = (fileName: string) => path.join(modelsDir, fileName);
 
   const modelStatus = async () => {
@@ -63,7 +68,6 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       const diskPath = modelsDirPath(card.fileName);
       const onDisk = fs.existsSync(diskPath) ? diskPath : undefined;
       const row = installed.get(card.id);
-      // Self-heal the DB when a file appears/disappears on disk.
       if (onDisk && !row) db.markModelInstalled(card.id, onDisk, fs.statSync(onDisk).size);
       if (!onDisk && row) db.removeModel(card.id);
       return {
@@ -77,14 +81,12 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { selection: selectModels(input), cards };
   };
 
-  // ---- SSE -----------------------------------------------------------------
+  const emitProviders = () =>
+    emitEvent({ type: "provider:updated", providers: providers.list() });
+
+  // ---- SSE (global bus) ------------------------------------------------------
   app.get("/api/events", (req, reply) => {
-    reply.raw.writeHead(200, {
-      "content-type": "text/event-stream",
-      "cache-control": "no-cache",
-      connection: "keep-alive",
-      "access-control-allow-origin": "*",
-    });
+    reply.raw.writeHead(200, SSE_HEADERS);
     reply.raw.write(`data: ${JSON.stringify({ type: "engine:status", status: engine.isReady ? "ready" : "idle" })}\n\n`);
     const off = onEvent((evt) => reply.raw.write(`data: ${JSON.stringify(evt)}\n\n`));
     const heartbeat = setInterval(() => reply.raw.write(": hb\n\n"), 15000);
@@ -94,7 +96,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     });
   });
 
-  // ---- Hardware / models ----------------------------------------------------
+  // ---- Hardware / models ------------------------------------------------------
   app.get("/api/hardware", async () => ({ ...(await hardware()), ...(await modelStatus()) }));
 
   app.get("/api/models", async () => modelStatus());
@@ -126,33 +128,103 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     await engine.load(modelPath);
     db.setActiveModel(def.id);
     emitEvent({ type: "engine:status", status: "ready", modelId: def.id });
+    emitProviders();
     return { ok: true, active: def.id };
   });
 
   app.post("/api/models/unload", async () => {
     await engine.unload();
     db.setActiveModel(null);
+    emitProviders();
     return { ok: true };
   });
 
-  // ---- Tasks / agents -------------------------------------------------------
-  app.get("/api/tasks", async () => ({ tasks: db.listTasks() }));
+  // ---- Providers ---------------------------------------------------------------
+  app.get("/api/provider", async () => ({ active: providers.activeId(), providers: providers.list() }));
 
-  app.post<{ Body: { title?: string } }>("/api/tasks", async (req, reply) => {
-    const title = req.body?.title?.trim();
-    if (!title) return reply.code(400).send({ error: "title is required" });
-    const task = db.createTask(title);
-    emitEvent({ type: "task:updated", task });
-    return { task };
+  app.post<{ Body: { id?: string } }>("/api/provider", async (req, reply) => {
+    const id = req.body?.id;
+    if (id !== "local" && id !== "openrouter") return reply.code(400).send({ error: "id must be local or openrouter" });
+    const list = providers.setActive(id);
+    emitProviders();
+    return { ok: true, active: id, providers: list };
   });
+
+  // ---- Settings ------------------------------------------------------------------
+  app.get("/api/settings", async () => {
+    const cfg = config.get();
+    return {
+      workspaceDir: workspace.dir,
+      provider: cfg.provider,
+      openrouter: {
+        hasKey: cfg.openrouter.apiKey.trim().length > 0,
+        keyPreview: cfg.openrouter.apiKey ? `…${cfg.openrouter.apiKey.slice(-4)}` : "",
+        model: cfg.openrouter.model,
+        baseUrl: cfg.openrouter.baseUrl,
+      },
+    };
+  });
+
+  app.post<{
+    Body: { openrouterApiKey?: string; openrouterModel?: string; openrouterBaseUrl?: string; workspaceDir?: string };
+  }>("/api/settings", async (req) => {
+    const b = req.body ?? {};
+    if (b.openrouterApiKey !== undefined || b.openrouterModel !== undefined || b.openrouterBaseUrl !== undefined) {
+      providers.configureOpenRouter({
+        ...(b.openrouterApiKey !== undefined ? { apiKey: b.openrouterApiKey.trim() } : {}),
+        ...(b.openrouterModel !== undefined ? { model: b.openrouterModel.trim() || "google/gemma-3-27b-it" } : {}),
+        ...(b.openrouterBaseUrl !== undefined ? { baseUrl: b.openrouterBaseUrl.trim() } : {}),
+      });
+      emitProviders();
+    }
+    // workspaceDir changes apply on restart (a live move would orphan open files).
+    if (b.workspaceDir) config.update({ workspaceDir: b.workspaceDir });
+    return { ok: true };
+  });
+
+  // ---- Chat sessions ---------------------------------------------------------------
+  app.get("/api/chats", async () => ({ sessions: workspace.listSessions() }));
+
+  app.get<{ Params: { id: string } }>("/api/chats/:id", async (req, reply) => {
+    const session = workspace.getSession(req.params.id);
+    if (!session) return reply.code(404).send({ error: "session not found" });
+    return { session };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/chats/:id", async (req, reply) => {
+    if (!workspace.deleteSession(req.params.id)) return reply.code(404).send({ error: "session not found" });
+    emitEvent({ type: "chat:deleted", sessionId: req.params.id });
+    return { ok: true };
+  });
+
+  // ---- Notes ---------------------------------------------------------------------
+  app.get<{ Querystring: { q?: string; tag?: string; date?: string } }>("/api/notes", async (req) => ({
+    notes: workspace.listNotes({ q: req.query.q, tag: req.query.tag, date: req.query.date }),
+    tags: workspace.allTags(),
+    dir: workspace.dir,
+  }));
+
+  app.get<{ Params: { file: string } }>("/api/notes/:file", async (req, reply) => {
+    const note = workspace.getNote(req.params.file);
+    if (!note) return reply.code(404).send({ error: "note not found" });
+    return { note };
+  });
+
+  app.post("/api/workspace/reveal", async () => {
+    openPath(workspace.dir);
+    return { ok: true, dir: workspace.dir };
+  });
+
+  // ---- Tasks / agents ---------------------------------------------------------------
+  app.get("/api/tasks", async () => ({ tasks: db.listTasks() }));
 
   app.patch<{ Params: { id: string }; Body: { status?: string } }>("/api/tasks/:id", async (req, reply) => {
     const id = Number(req.params.id);
     const status = req.body?.status;
-    if (!["queued", "running", "done", "failed"].includes(status ?? "")) {
+    if (!["queued", "running", "waiting", "done", "failed"].includes(status ?? "")) {
       return reply.code(400).send({ error: "invalid status" });
     }
-    const task = db.updateTaskStatus(id, status as never);
+    const task = db.updateTaskStatus(id, status as TaskPayload["status"]);
     if (!task) return reply.code(404).send({ error: "task not found" });
     emitEvent({ type: "task:updated", task });
     return { task };
@@ -164,57 +236,123 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   });
 
   /**
-   * Step-1 placeholder orchestration: creates a task, records a Coordinator
-   * hand-off for each agent and (when a model is loaded) runs a real model turn
-   * for the coordinator. The full 3-agent loop lands in Step 2.
+   * Runs the full 3-agent crew. The response itself is an SSE stream of
+   * run-scoped events (agent status, tokens, handoffs, run:done); durable
+   * artifacts (agent messages, task updates, chat sessions, notes) go over
+   * the global /api/events bus.
    */
-  app.post<{ Body: { prompt?: string; taskId?: number } }>("/api/chat", async (req, reply) => {
+  app.post<{ Body: { prompt?: string; sessionId?: string } }>("/api/chat/stream", async (req, reply) => {
     const prompt = req.body?.prompt?.trim();
-    if (!prompt) return reply.code(400).send({ error: "prompt is required" });
+    if (!prompt) {
+      reply.code(400);
+      return reply.send({ error: "prompt is required" });
+    }
+    if (!providers.active().isReady()) {
+      reply.code(409);
+      return reply.send({ error: providers.active().readyHint() ?? "Active provider is not ready" });
+    }
 
-    const task = req.body?.taskId
-      ? db.listTasks().find((t) => t.id === req.body?.taskId)
-      : db.createTask(prompt.slice(0, 140));
-    if (!task) return reply.code(404).send({ error: "task not found" });
+    // Resolve or create the chat session.
+    let session = req.body?.sessionId ? workspace.getSession(req.body.sessionId) : undefined;
+    if (req.body?.sessionId && !session) {
+      reply.code(404);
+      return reply.send({ error: "session not found" });
+    }
+    const provider = providers.active();
+    if (!session) {
+      session = workspace.createSession({
+        title: prompt,
+        provider: provider.id,
+        model: provider.modelName,
+      });
+      emitEvent({ type: "chat:saved", session });
+    }
 
+    const task = db.createTask(prompt.slice(0, 140));
+    emitEvent({ type: "task:updated", task });
     const running = db.updateTaskStatus(task.id, "running");
     if (running) emitEvent({ type: "task:updated", task: running });
 
     const say = (agent: AgentMessagePayload["agent"], content: string) => {
       const msg = db.addAgentMessage(task.id, agent, content);
       emitEvent({ type: "agent:message", message: msg });
+      workspace.appendMessage(session!.id, {
+        role: "assistant",
+        agent,
+        content,
+        ts: new Date().toISOString(),
+      } satisfies SessionMessage);
     };
 
-    say("coordinator", `Received: "${prompt}"`);
-    void (async () => {
-      try {
-        if (engine.isReady) {
-          const plan = await engine.runAgentTurn({
-            systemPrompt: agentSystemPrompt("coordinator"),
-            messages: [{ role: "user", content: prompt }],
-          });
-          say("coordinator", plan);
-          say("strategist", "Plan drafting is part of the Step-2 orchestration loop.");
-          say("builder", "Execution is part of the Step-2 orchestration loop.");
-        } else {
-          say("system", "No model loaded yet — download and activate a model to get real responses.");
-        }
-        const done = db.updateTaskStatus(task.id, "done");
-        if (done) emitEvent({ type: "task:updated", task: done });
-      } catch (err) {
-        say("system", `Agent run failed: ${err instanceof Error ? err.message : String(err)}`);
-        const failed = db.updateTaskStatus(task.id, "failed");
-        if (failed) emitEvent({ type: "task:updated", task: failed });
-      }
-    })();
+    // Persist the user's message into the session + log.
+    workspace.appendMessage(session.id, { role: "user", content: prompt, ts: new Date().toISOString() });
 
-    return { task };
+    reply.raw.writeHead(200, SSE_HEADERS);
+    // Buffer the crew's run:done so we can attach noteFile before sending one
+    // consolidated completion event.
+    let pendingDone: CrewEvent | undefined;
+    const write = (evt: CrewEvent) => {
+      if (evt.type === "run:done") pendingDone = evt;
+      else reply.raw.write(`data: ${JSON.stringify(evt)}\n\n`);
+    };
+
+    const history = session.messages
+      .filter((m): m is SessionMessage & { role: "user" | "assistant" } => true)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    try {
+      const result = await runCrew({
+        sessionId: session.id,
+        taskId: task.id,
+        prompt,
+        history,
+        provider,
+        emit: write,
+        recordMessage: say,
+      });
+
+      if (result.outcome === "completed") {
+        const note = workspace.saveNote({
+          title: result.title,
+          sessionId: session.id,
+          agents: result.agentsInvolved,
+          model: `${provider.id}:${provider.modelName}`,
+          tags: result.tags,
+          body: [
+            `# ${result.title}`,
+            "",
+            `**Request:** ${prompt}`,
+            "",
+            "## Plan",
+            ...(result.plan?.subtasks.map((s, i) => `${i + 1}. **${s.title}**${s.detail ? ` — ${s.detail}` : ""}`) ?? []),
+            "",
+            "## Execution brief",
+            result.brief ?? "",
+            "",
+            "## Deliverable",
+            result.deliverable ?? "",
+            "",
+            "## Final response",
+            result.final ?? "",
+            "",
+          ].join("\n"),
+        });
+        emitEvent({ type: "note:created", note });
+        if (pendingDone?.type === "run:done") pendingDone = { ...pendingDone, noteFile: note.file };
+      }
+
+      if (pendingDone) reply.raw.write(`data: ${JSON.stringify(pendingDone)}\n\n`);
+      const finalStatus = result.outcome === "completed" ? "done" : result.outcome === "clarify" ? "waiting" : "failed";
+      const updated = db.updateTaskStatus(task.id, finalStatus);
+      if (updated) emitEvent({ type: "task:updated", task: updated });
+      emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
+    } finally {
+      reply.raw.end();
+    }
   });
 
-  // ---- Static web UI --------------------------------------------------------
-  const webRoot =
-    opts.webRoot ??
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
+  // ---- Static web UI -----------------------------------------------------------------
+  const webRoot = opts.webRoot ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
   if (fs.existsSync(webRoot)) {
     await app.register(fastifyStatic, { root: webRoot });
     app.setNotFoundHandler((req, reply) => {
@@ -225,7 +363,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     });
   }
 
-  return { app, db, engine, downloader };
+  return { app, db, engine, downloader, providers, workspace, config };
 }
 
 export async function startServer(port = 4123, host = "127.0.0.1"): Promise<BuildResult & { url: string }> {

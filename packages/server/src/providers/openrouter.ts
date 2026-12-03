@@ -1,0 +1,113 @@
+import type { ChatMessage } from "../engine.js";
+import type { LLMProvider, TurnOptions } from "./types.js";
+
+interface OpenRouterConfig {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+}
+
+/** Provider for OpenRouter (or any OpenAI-compatible chat-completions endpoint). */
+export class OpenRouterProvider implements LLMProvider {
+  readonly id = "openrouter" as const;
+  readonly label = "OpenRouter";
+
+  constructor(private cfg: OpenRouterConfig) {}
+
+  get modelName(): string {
+    return this.cfg.model;
+  }
+
+  isReady(): boolean {
+    return this.cfg.apiKey.trim().length > 0;
+  }
+
+  readyHint(): string | undefined {
+    return this.isReady() ? undefined : "Add an API key in Settings.";
+  }
+
+  async generateTurn(opts: TurnOptions): Promise<string> {
+    const { apiKey, model, baseUrl } = this.cfg;
+    if (!apiKey) throw new Error("OpenRouter API key is not set (Settings → API key)");
+
+    const messages: ChatMessage[] = [{ role: "system", content: opts.systemPrompt }, ...opts.messages];
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      stream: Boolean(opts.onToken),
+    };
+    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    if (opts.jsonSchema) {
+      body.response_format = {
+        type: "json_schema",
+        json_schema: { name: "agent_output", strict: true, schema: opts.jsonSchema },
+      };
+    }
+
+    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${apiKey}`,
+        "http-referer": "https://localcrew.local",
+        "x-title": "localcrew",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`OpenRouter HTTP ${res.status}: ${text.slice(0, 300)}`);
+    }
+
+    return opts.onToken ? this.readStream(res, opts.onToken) : this.readOnce(res);
+  }
+
+  private async readOnce(res: Response): Promise<string> {
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string };
+    };
+    if (data.error?.message) throw new Error(`OpenRouter: ${data.error.message}`);
+    return data.choices?.[0]?.message?.content ?? "";
+  }
+
+  /** Parses an OpenAI-style `data: {...}\n\n` SSE stream of delta chunks. */
+  private async readStream(res: Response, onToken: (t: string) => void): Promise<string> {
+    if (!res.body) throw new Error("Empty response body");
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let out = "";
+
+    const handleLine = (line: string) => {
+      if (!line.startsWith("data:")) return;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") return;
+      try {
+        const evt = JSON.parse(payload) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+          error?: { message?: string };
+        };
+        if (evt.error?.message) throw new Error(`OpenRouter: ${evt.error.message}`);
+        const delta = evt.choices?.[0]?.delta?.content;
+        if (delta) {
+          out += delta;
+          onToken(delta);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("OpenRouter:")) throw err;
+        // Ignore malformed keep-alive/comment chunks.
+      }
+    };
+
+    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        handleLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    if (buffer.trim()) handleLine(buffer);
+    return out;
+  }
+}

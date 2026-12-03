@@ -15,6 +15,8 @@ export interface AgentTurnOptions {
   jsonSchema?: GbnfJsonSchema;
   /** Streaming callback for raw model output tokens. */
   onToken?: (text: string) => void;
+  /** Soft cap on generated tokens. */
+  maxTokens?: number;
 }
 
 /**
@@ -118,6 +120,7 @@ export class Engine {
 
       return await session.prompt(transcript, {
         grammar,
+        maxTokens: opts.maxTokens,
         onTextChunk: (chunk) => opts.onToken?.(chunk),
       });
     } finally {
