@@ -2,13 +2,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME_DIR } from "../paths.js";
-import type { AgentKind } from "../orchestrator/prompts.js";
+import type { SubagentArtifact } from "../orchestrator/orchestrator.js";
+import type { ChatAgent, Mode } from "../orchestrator/prompts.js";
 
 export interface SessionMessage {
   role: "user" | "assistant";
-  agent?: AgentKind | "system";
+  agent?: ChatAgent;
   content: string;
   ts: string;
+  /** "note" renders as a saved-note chip instead of a text bubble. */
+  kind?: "text" | "note";
+  noteFile?: string;
 }
 
 export interface ChatSessionMeta {
@@ -16,6 +20,7 @@ export interface ChatSessionMeta {
   title: string;
   provider: string;
   model: string;
+  mode?: Mode;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -23,12 +28,13 @@ export interface ChatSessionMeta {
 
 export interface ChatSession extends ChatSessionMeta {
   messages: SessionMessage[];
+  artifacts?: SubagentArtifact[];
 }
 
 export interface NoteInput {
   title: string;
   sessionId: string;
-  agents: AgentKind[];
+  agents: string[];
   model: string;
   tags: string[];
   /** Markdown body (without frontmatter). */
@@ -131,17 +137,19 @@ export class WorkspaceStore {
     return this.readIndex();
   }
 
-  createSession(meta: { title: string; provider: string; model: string }): ChatSession {
+  createSession(meta: { title: string; provider: string; model: string; mode?: Mode }): ChatSession {
     const now = new Date().toISOString();
     const session: ChatSession = {
       id: crypto.randomUUID(),
       title: meta.title.slice(0, 80),
       provider: meta.provider,
       model: meta.model,
+      mode: meta.mode,
       createdAt: now,
       updatedAt: now,
       messageCount: 0,
       messages: [],
+      artifacts: [],
     };
     this.writeSession(session);
     const index = this.readIndex().filter((s) => s.id !== session.id);
@@ -182,10 +190,29 @@ export class WorkspaceStore {
     this.writeSession(session);
     const index = this.readIndex().map((s) =>
       s.id === sessionId
-        ? { ...s, updatedAt: session.updatedAt, messageCount: session.messageCount, model: session.model, provider: session.provider }
+        ? { ...s, updatedAt: session.updatedAt, messageCount: session.messageCount, model: session.model, provider: session.provider, mode: session.mode }
         : s,
     );
     this.writeIndex(index);
+    return session;
+  }
+
+  /** Update the session's lifecycle mode (latest run wins). */
+  setMode(sessionId: string, mode: Mode): void {
+    const session = this.getSession(sessionId);
+    if (!session) return;
+    session.mode = mode;
+    this.writeSession(session);
+    this.writeIndex(this.readIndex().map((s) => (s.id === sessionId ? { ...s, mode } : s)));
+  }
+
+  /** Persist a finished sub-agent artifact (builder mode). */
+  appendArtifact(sessionId: string, artifact: SubagentArtifact): ChatSession | undefined {
+    const session = this.getSession(sessionId);
+    if (!session) return undefined;
+    (session.artifacts ??= []).push(artifact);
+    session.updatedAt = new Date().toISOString();
+    this.writeSession(session);
     return session;
   }
 

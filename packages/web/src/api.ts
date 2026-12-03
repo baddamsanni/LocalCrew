@@ -70,7 +70,7 @@ export const api = {
  * 3-agent orchestrator. `onEvent` fires per CrewEvent; resolves on stream end.
  */
 export async function streamChat(
-  body: { prompt: string; sessionId?: string },
+  body: { prompt: string; sessionId?: string; mode?: string },
   onEvent: (evt: CrewEvent) => void,
 ): Promise<void> {
   const res = await fetch("/api/chat/stream", {

@@ -1,21 +1,24 @@
-import { PanelLeftClose, PanelLeftOpen, SendHorizonal } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, PanelRight, SendHorizonal } from "lucide-react";
 import { useState } from "react";
 import type {
   ChatSessionMeta,
-  CrewAgent,
   DownloadProgress,
   EngineStatus,
   FeedItem,
   HardwareResponse,
+  Mode,
   ProviderId,
   ProviderInfo,
+  SubagentState,
   Task,
 } from "../types";
 import { ChatFeed } from "./ChatFeed";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
 import { ProviderSwitcher } from "./ProviderSwitcher";
 import { Rail, type NavView } from "./Rail";
+import { SubagentPanel } from "./SubagentPanel";
 
 export interface WorkspaceProps {
   hw: HardwareResponse;
@@ -24,6 +27,7 @@ export interface WorkspaceProps {
   activeSessionId: string | null;
   feed: FeedItem[];
   running: boolean;
+  runStatus: string | null;
   view: NavView;
   railCollapsed: boolean;
   dark: boolean;
@@ -31,7 +35,11 @@ export interface WorkspaceProps {
   progress: Record<string, DownloadProgress>;
   engineStatus: EngineStatus;
   notesRefreshKey: number;
-  agentStatus: Record<CrewAgent, "idle" | "working">;
+  mode: Mode;
+  paneOpen: boolean;
+  subagents: SubagentState[];
+  onModeChange: (m: Mode) => void;
+  onTogglePane: () => void;
   onNav: (v: NavView) => void;
   onNewChat: () => void;
   onSelectSession: (id: string) => void;
@@ -47,10 +55,17 @@ export interface WorkspaceProps {
   onBackToOnboarding: () => void;
 }
 
+const MODE_PLACEHOLDER: Record<Mode, string> = {
+  qa: "Ask anything…",
+  agent: "Give the agent a task…",
+  builder: "Describe what to build — 3 sub-agents will work in the side pane",
+};
+
 export function Workspace(props: WorkspaceProps) {
   const [draft, setDraft] = useState("");
   const activeProvider = props.providers.find((p) => p.active);
   const canSend = !props.running && Boolean(activeProvider?.ready);
+  const showPane = props.view === "chat" && props.paneOpen;
 
   const send = () => {
     const prompt = draft.trim();
@@ -105,89 +120,95 @@ export function Workspace(props: WorkspaceProps) {
             <span className="text-sm font-medium">Agent notes</span>
           )}
 
-          <div className="ml-auto flex items-center gap-3">
-            <AgentStatusRow agents={props.agentStatus} />
+          <div className="ml-auto flex items-center gap-2">
             <span className="hidden text-xs text-zinc-400 lg:inline">
               {props.hw.cpuModel} · {props.hw.totalRamGb} GB
             </span>
+            {props.view === "chat" && (
+              <button
+                onClick={props.onTogglePane}
+                className={`rounded-lg p-2 hover:bg-zinc-100 dark:hover:bg-zinc-800 ${
+                  props.paneOpen ? "text-indigo-500" : "text-zinc-500"
+                }`}
+                title={props.paneOpen ? "Close sub-agent pane" : "Open sub-agent pane"}
+              >
+                <PanelRight size={16} />
+              </button>
+            )}
           </div>
         </header>
 
         {props.view === "chat" ? (
-          <>
-            <ChatFeed
-              items={props.feed}
-              empty={
-                <div className="max-w-sm text-center">
-                  <h2 className="text-lg font-medium">What should the crew work on?</h2>
-                  <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
-                    Describe a goal in plain words — the Coordinator breaks it down, the Strategist
-                    plans it, and the Builder produces the deliverable.
-                  </p>
-                  {!activeProvider?.ready && (
-                    <p className="mt-3 text-xs text-amber-600 dark:text-amber-400">
-                      {activeProvider?.readyHint ?? "Select a ready brain above"}
+          <div className="flex min-h-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <ChatFeed
+                items={props.feed}
+                runStatus={props.runStatus}
+                empty={
+                  <div className="max-w-sm text-center">
+                    <h2 className="text-lg font-medium">What should the crew work on?</h2>
+                    <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
+                      Q&A chats directly, Agent runs one autonomous agent, and Builder dispatches
+                      three sub-agents in the side pane.
                     </p>
-                  )}
-                </div>
-              }
-            />
+                    {!activeProvider?.ready && (
+                      <p className="mt-3 text-xs text-amber-600 dark:text-amber-400">
+                        {activeProvider?.readyHint ?? "Select a ready brain above"}
+                      </p>
+                    )}
+                  </div>
+                }
+              />
 
-            <div className="shrink-0 px-4 pb-4">
-              <div className="mx-auto max-w-3xl">
-                <div className="flex items-end gap-2 rounded-2xl border border-zinc-300 bg-white p-2 shadow-sm focus-within:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500">
-                  <textarea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        send();
+              <div className="shrink-0 px-4 pb-4">
+                <div className="mx-auto max-w-3xl">
+                  <div className="rounded-2xl border border-zinc-300 bg-white shadow-sm focus-within:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500">
+                    <textarea
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          send();
+                        }
+                      }}
+                      rows={2}
+                      placeholder={
+                        activeProvider?.ready ? MODE_PLACEHOLDER[props.mode] : "Pick a ready brain first (top bar)"
                       }
-                    }}
-                    rows={1}
-                    placeholder={
-                      activeProvider?.ready ? "Message the crew…" : "Pick a ready brain first (top bar)"
-                    }
-                    className="max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-zinc-400"
-                  />
-                  <button
-                    onClick={send}
-                    disabled={!canSend || !draft.trim()}
-                    className="rounded-xl bg-zinc-900 p-2 text-white hover:bg-zinc-700 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-                    title="Send"
-                  >
-                    <SendHorizonal size={16} />
-                  </button>
+                      className="max-h-40 w-full resize-none bg-transparent px-4 pt-3 text-sm outline-none placeholder:text-zinc-400"
+                    />
+                    <div className="flex items-center justify-between px-2 pb-2">
+                      <ModeToggle mode={props.mode} onChange={props.onModeChange} />
+                      <button
+                        onClick={send}
+                        disabled={!canSend || !draft.trim()}
+                        className="rounded-xl bg-zinc-900 p-2 text-white hover:bg-zinc-700 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+                        title="Send"
+                      >
+                        <SendHorizonal size={16} />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-1.5 text-center text-[11px] text-zinc-400 dark:text-zinc-600">
+                    {props.running
+                      ? (props.runStatus ?? "Working…")
+                      : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`}
+                  </p>
                 </div>
-                <p className="mt-1.5 text-center text-[11px] text-zinc-400 dark:text-zinc-600">
-                  {props.running ? "Crew is working…" : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`}
-                </p>
               </div>
             </div>
-          </>
+
+            {showPane && (
+              <div className="w-1/2 shrink-0 border-l border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/40">
+                <SubagentPanel subagents={props.subagents} />
+              </div>
+            )}
+          </div>
         ) : (
           <NotesView refreshKey={props.notesRefreshKey} />
         )}
       </div>
-    </div>
-  );
-}
-
-function AgentStatusRow({ agents }: { agents: Record<CrewAgent, "idle" | "working"> }) {
-  const meta = {
-    coordinator: "bg-indigo-500",
-    strategist: "bg-amber-500",
-    builder: "bg-emerald-500",
-  } as const;
-  return (
-    <div className="hidden items-center gap-3 md:flex" title="Crew status">
-      {(Object.keys(meta) as CrewAgent[]).map((a) => (
-        <span key={a} className="flex items-center gap-1 text-[11px] capitalize text-zinc-500 dark:text-zinc-400">
-          <span className={`h-1.5 w-1.5 rounded-full ${meta[a]} ${agents[a] === "working" ? "animate-pulse" : "opacity-40"}`} />
-          {a}
-        </span>
-      ))}
     </div>
   );
 }

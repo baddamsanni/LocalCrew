@@ -1,55 +1,23 @@
-import { ArrowRight, Crown, Hammer, Lightbulb } from "lucide-react";
+import { Bot, FileCheck, Hammer, Info } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { AgentKind, CrewAgent, FeedItem } from "../types";
+import type { ChatAgent, FeedItem } from "../types";
 
-export const AGENT_META: Record<
-  CrewAgent,
-  { label: string; role: string; Icon: typeof Crown; badge: string; dot: string }
-> = {
-  coordinator: {
-    label: "Coordinator",
-    role: "Understands requests, delegates, synthesizes",
-    Icon: Crown,
-    dot: "bg-indigo-500",
-    badge: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30",
-  },
-  strategist: {
-    label: "Strategist",
-    role: "Plans and researches the approach",
-    Icon: Lightbulb,
-    dot: "bg-amber-500",
-    badge: "bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/30",
-  },
-  builder: {
-    label: "Builder",
-    role: "Executes and produces deliverables",
-    Icon: Hammer,
-    dot: "bg-emerald-500",
-    badge: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30",
-  },
+const AGENT_META: Record<ChatAgent, { label: string; Icon: typeof Bot; badge: string }> = {
+  assistant: { label: "Assistant", Icon: Bot, badge: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" },
+  builder: { label: "Builder", Icon: Hammer, badge: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300" },
+  system: { label: "System", Icon: Info, badge: "bg-zinc-500/10 text-zinc-500 dark:text-zinc-400" },
 };
 
-export function agentMeta(agent: AgentKind) {
-  return agent === "system" ? null : AGENT_META[agent];
-}
-
 function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
-  const meta = agentMeta(item.agent);
-  const Icon = meta?.Icon;
+  const meta = AGENT_META[item.agent] ?? AGENT_META.system;
   return (
     <div className="flex gap-3">
-      <div
-        className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-          meta?.badge ?? "bg-zinc-200 dark:bg-zinc-800"
-        }`}
-      >
-        {Icon ? <Icon size={14} /> : <span className="text-xs">!</span>}
+      <div className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-200 dark:border-transparent ${meta.badge}`}>
+        <meta.Icon size={14} />
       </div>
       <div className="min-w-0 flex-1">
         <div className="mb-0.5 flex items-center gap-2">
-          <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-            {meta?.label ?? "system"}
-          </span>
+          <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">{meta.label}</span>
           {item.status !== "done" && (
             <span className="flex items-center gap-1 text-xs text-zinc-400 dark:text-zinc-500">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
@@ -68,46 +36,22 @@ function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
   );
 }
 
-function HandoffCard({ item }: { item: Extract<FeedItem, { kind: "handoff" }> }) {
-  const from = AGENT_META[item.from];
-  const to = AGENT_META[item.to];
-  return (
-    <div className="flex justify-center">
-      <div className="flex max-w-md flex-col items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2 dark:border-zinc-800 dark:bg-zinc-900/70">
-        <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-          <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 ${from.badge}`}>
-            <from.Icon size={11} /> {from.label}
-          </span>
-          <ArrowRight size={12} className="text-zinc-400" />
-          <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 ${to.badge}`}>
-            <to.Icon size={11} /> {to.label}
-          </span>
-        </div>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">{item.summary}</p>
-        {item.items && item.items.length > 0 && (
-          <div className="flex flex-wrap justify-center gap-1">
-            {item.items.map((s, j) => (
-              <span
-                key={j}
-                className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-              >
-                {s}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function ChatFeed({ items, empty }: { items: FeedItem[]; empty: React.ReactNode }) {
+export function ChatFeed({
+  items,
+  empty,
+  runStatus,
+}: {
+  items: FeedItem[];
+  empty: React.ReactNode;
+  /** Live compact progress pill (builder mode). */
+  runStatus?: string | null;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.scrollTo({ top: ref.current.scrollHeight });
-  }, [items]);
+  }, [items, runStatus]);
 
-  if (items.length === 0) {
+  if (items.length === 0 && !runStatus) {
     return <div className="flex h-full items-center justify-center px-6">{empty}</div>;
   }
 
@@ -124,9 +68,27 @@ export function ChatFeed({ items, empty }: { items: FeedItem[]; empty: React.Rea
               </div>
             );
           }
-          if (item.kind === "handoff") return <HandoffCard key={i} item={item} />;
+          if (item.kind === "note") {
+            return (
+              <div key={i} className="flex justify-center">
+                <div className="flex items-center gap-2 rounded-full border border-emerald-300/60 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+                  <FileCheck size={13} />
+                  Note saved to workspace: <span className="font-medium">{item.title}</span>
+                  <span className="text-emerald-600/60 dark:text-emerald-400/50">{item.file}</span>
+                </div>
+              </div>
+            );
+          }
           return <AgentBubble key={i} item={item} />;
         })}
+        {runStatus && (
+          <div className="flex justify-center">
+            <span className="flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
+              {runStatus}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

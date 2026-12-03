@@ -33,6 +33,27 @@ describe("WorkspaceStore — chat sessions", () => {
     expect(reloaded.messages[1]?.agent).toBe("coordinator");
   });
 
+  it("persists mode, artifacts and note chips", () => {
+    const ws = tmpStore();
+    const s = ws.createSession({ title: "t", provider: "local", model: "m", mode: "builder" });
+    ws.appendArtifact(s.id, { name: "architect", title: "Spec", output: "out", ts: new Date().toISOString() });
+    ws.appendMessage(s.id, {
+      role: "assistant",
+      agent: "system",
+      content: "Note saved: x",
+      ts: new Date().toISOString(),
+      kind: "note",
+      noteFile: "2026-01-01-x.md",
+    });
+
+    const reloaded = new WorkspaceStore(ws.dir).getSession(s.id)!;
+    expect(reloaded.mode).toBe("builder");
+    expect(reloaded.artifacts?.[0]?.name).toBe("architect");
+    expect(reloaded.messages[0]?.kind).toBe("note");
+    expect(reloaded.messages[0]?.noteFile).toBe("2026-01-01-x.md");
+    expect(new WorkspaceStore(ws.dir).listSessions()[0]?.mode).toBe("builder");
+  });
+
   it("deletes sessions", () => {
     const ws = tmpStore();
     const s = ws.createSession({ title: "t", provider: "local", model: "m" });

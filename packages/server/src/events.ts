@@ -16,7 +16,7 @@ export type ServerEvent =
 export interface AgentMessagePayload {
   id: number;
   taskId: number | null;
-  agent: "coordinator" | "strategist" | "builder" | "system";
+  agent: "assistant" | "builder" | "coordinator" | "strategist" | "system";
   content: string;
   createdAt: string;
 }

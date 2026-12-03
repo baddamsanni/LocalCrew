@@ -12,7 +12,8 @@ import { detectHardware, type HardwareSpecs } from "./hardware.js";
 import { getModelById } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
-import { runCrew, type CrewEvent } from "./orchestrator/orchestrator.js";
+import { runChat, type CrewEvent } from "./orchestrator/orchestrator.js";
+import type { ChatAgent, Mode } from "./orchestrator/prompts.js";
 import { ensureDirs, MODELS_DIR } from "./paths.js";
 import { ProviderManager } from "./providers/manager.js";
 import { WorkspaceStore, type SessionMessage } from "./workspace/store.js";
@@ -236,13 +237,14 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   });
 
   /**
-   * Runs the full 3-agent crew. The response itself is an SSE stream of
-   * run-scoped events (agent status, tokens, handoffs, run:done); durable
-   * artifacts (agent messages, task updates, chat sessions, notes) go over
-   * the global /api/events bus.
+   * Runs one lifecycle mode. The response itself is an SSE stream of
+   * run-scoped events (run status, main-chat tokens, sub-agent events for
+   * builder mode, run:done); durable artifacts (agent messages, task updates,
+   * chat sessions, notes) go over the global /api/events bus.
    */
-  app.post<{ Body: { prompt?: string; sessionId?: string } }>("/api/chat/stream", async (req, reply) => {
+  app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string } }>("/api/chat/stream", async (req, reply) => {
     const prompt = req.body?.prompt?.trim();
+    const mode: Mode = req.body?.mode === "qa" || req.body?.mode === "agent" || req.body?.mode === "builder" ? req.body.mode : "agent";
     if (!prompt) {
       reply.code(400);
       return reply.send({ error: "prompt is required" });
@@ -260,21 +262,21 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     }
     const provider = providers.active();
     if (!session) {
-      session = workspace.createSession({
-        title: prompt,
-        provider: provider.id,
-        model: provider.modelName,
-      });
+      session = workspace.createSession({ title: prompt, provider: provider.id, model: provider.modelName, mode });
       emitEvent({ type: "chat:saved", session });
     }
+    workspace.setMode(session.id, mode);
 
-    const task = db.createTask(prompt.slice(0, 140));
-    emitEvent({ type: "task:updated", task });
-    const running = db.updateTaskStatus(task.id, "running");
-    if (running) emitEvent({ type: "task:updated", task: running });
+    // Q&A stays task-free — it's just conversation.
+    const task = mode === "qa" ? undefined : db.createTask(prompt.slice(0, 140));
+    if (task) {
+      emitEvent({ type: "task:updated", task });
+      const running = db.updateTaskStatus(task.id, "running");
+      if (running) emitEvent({ type: "task:updated", task: running });
+    }
 
-    const say = (agent: AgentMessagePayload["agent"], content: string) => {
-      const msg = db.addAgentMessage(task.id, agent, content);
+    const say = (agent: ChatAgent, content: string) => {
+      const msg = db.addAgentMessage(task?.id ?? null, agent, content);
       emitEvent({ type: "agent:message", message: msg });
       workspace.appendMessage(session!.id, {
         role: "assistant",
@@ -284,7 +286,6 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       } satisfies SessionMessage);
     };
 
-    // Persist the user's message into the session + log.
     workspace.appendMessage(session.id, { role: "user", content: prompt, ts: new Date().toISOString() });
 
     reply.raw.writeHead(200, SSE_HEADERS);
@@ -297,54 +298,70 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     };
 
     const history = session.messages
-      .filter((m): m is SessionMessage & { role: "user" | "assistant" } => true)
+      .filter((m) => m.kind !== "note")
       .map((m) => ({ role: m.role, content: m.content }));
 
     try {
-      const result = await runCrew({
+      const result = await runChat({
         sessionId: session.id,
-        taskId: task.id,
+        taskId: task?.id,
         prompt,
+        mode,
         history,
         provider,
         emit: write,
         recordMessage: say,
+        recordArtifact: (a) => {
+          workspace.appendArtifact(session!.id, a);
+        },
       });
 
-      if (result.outcome === "completed") {
+      // Auto-save notes for Agent + Builder deliverables (not Q&A).
+      if (result.outcome === "completed" && mode !== "qa") {
         const note = workspace.saveNote({
           title: result.title,
           sessionId: session.id,
-          agents: result.agentsInvolved,
+          agents: mode === "builder" ? (["builder", ...result.artifacts.map((a) => a.name)] as string[]) : ["agent"],
           model: `${provider.id}:${provider.modelName}`,
-          tags: result.tags,
-          body: [
-            `# ${result.title}`,
-            "",
-            `**Request:** ${prompt}`,
-            "",
-            "## Plan",
-            ...(result.plan?.subtasks.map((s, i) => `${i + 1}. **${s.title}**${s.detail ? ` — ${s.detail}` : ""}`) ?? []),
-            "",
-            "## Execution brief",
-            result.brief ?? "",
-            "",
-            "## Deliverable",
-            result.deliverable ?? "",
-            "",
-            "## Final response",
-            result.final ?? "",
-            "",
-          ].join("\n"),
+          tags: result.tags.length ? result.tags : [mode],
+          body:
+            mode === "builder"
+              ? [
+                  `# ${result.title}`,
+                  "",
+                  `**Request:** ${prompt}`,
+                  "",
+                  "## Architect's spec",
+                  result.artifacts.find((a) => a.name === "architect")?.output ?? "",
+                  "",
+                  "## Executor's draft",
+                  result.artifacts.find((a) => a.name === "executor")?.output ?? "",
+                  "",
+                  "## Reviewer's deliverable",
+                  result.deliverable ?? "",
+                  "",
+                ].join("\n")
+              : [`# ${result.title}`, "", `**Request:** ${prompt}`, "", "## Response", result.final ?? "", ""].join("\n"),
         });
         emitEvent({ type: "note:created", note });
         if (pendingDone?.type === "run:done") pendingDone = { ...pendingDone, noteFile: note.file };
+        // Persist a note chip into the session so it renders on reload.
+        workspace.appendMessage(session.id, {
+          role: "assistant",
+          agent: "system",
+          content: `Note saved: ${note.title}`,
+          ts: new Date().toISOString(),
+          kind: "note",
+          noteFile: note.file,
+        });
       }
 
       if (pendingDone) reply.raw.write(`data: ${JSON.stringify(pendingDone)}\n\n`);
-      const finalStatus = result.outcome === "completed" ? "done" : result.outcome === "clarify" ? "waiting" : "failed";
-      const updated = db.updateTaskStatus(task.id, finalStatus);
-      if (updated) emitEvent({ type: "task:updated", task: updated });
+      if (task) {
+        const finalStatus = result.outcome === "completed" ? "done" : result.outcome === "clarify" ? "waiting" : "failed";
+        const updated = db.updateTaskStatus(task.id, finalStatus);
+        if (updated) emitEvent({ type: "task:updated", task: updated });
+      }
       emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
     } finally {
       reply.raw.end();

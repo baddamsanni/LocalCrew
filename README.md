@@ -8,7 +8,7 @@ MongoDB, no Python, no sign-ins.
 
 ```
 [ npx localcrew ] → detect hardware → pick brain (local GGUF or API key)
-→ 3 agents (Coordinator → Strategist → Builder) share one provider
+→ three lifecycle modes: Q&A / Agent / Builder (3 sub-agents in a side pane)
 → live token streaming over SSE → chats + agent notes persist to
 ~/.localcrew/workspace/
 ```
@@ -35,19 +35,24 @@ Requires Node.js ≥ 22.13 (uses built-in `node:sqlite` — zero native deps).
 |---------------------|---------|
 | `packages/cli`      | `npx` entrypoint. Initializes `~/.localcrew/`, finds a free port (4123+), starts the server, opens the browser. Flags: `--port=`, `--no-browser`. |
 | `packages/server`   | Fastify + SSE backend. Hardware detection, RAM-based model tier matrix, resumable HF GGUF downloader, hybrid `LLMProvider` layer (local `node-llama-cpp` + OpenRouter), 3-agent orchestrator, filesystem workspace, SQLite persistence. |
-| `packages/web`      | React + Vite + Tailwind + Lucide UI styled after LibreChat: collapsible rail (chats + notes nav), top-bar brain & model selectors, streaming agent feed with handoff cards, dark/light mode, setup modal, notes browser. |
+| `packages/web`      | React + Vite + Tailwind + Lucide UI styled after LibreChat: collapsible rail (chats + notes nav), top-bar brain & model selectors, segmented Q&A/Agent/Builder mode toggle, VS Code-style right sub-agent pane, dark/light mode, setup modal, notes browser. |
 
-## The crew
+## Lifecycle modes
 
-Every prompt runs a sequential crew over the active `LLMProvider`:
+`POST /api/chat/stream` accepts `mode: "qa" | "agent" | "builder"` over the
+active `LLMProvider`:
 
-1. **Coordinator** — interprets the request; asks *one* clarifying question only if critical info is missing; otherwise emits a JSON plan (`title`, `tags`, `subtasks`) via grammar/schema-constrained output.
-2. **Strategist** — turns the plan into a crisp execution brief (angles, edge cases, acceptance criteria).
-3. **Builder** — produces the concrete deliverable.
-4. **Coordinator** — synthesizes the final human-friendly answer.
+- **Q&A** — one fast conversational turn; no tasks, no notes, no sub-agents.
+- **Agent** — one structured autonomous turn (asks a brief clarifying question
+  only if critical info is missing); the deliverable is saved as a Markdown note.
+- **Builder** — the Builder lead emits a grammar/schema-constrained plan
+  (`title`, `tags`, `subtasks`), then dispatches three sequential sub-agents —
+  **Architect** (spec & edge cases) → **Executor** (draft) → **Reviewer**
+  (verify & polish). Sub-agents stream `subagent_assigned` / `subagent_chunk` /
+  `subagent_done` events rendered in the right split-pane; the polished output is
+  posted to the main chat and saved as a Markdown note.
 
-All agent status, token streams, and handoff cards stream live over
-`POST /api/chat/stream`; durable artifacts go over the `GET /api/events` bus.
+Durable artifacts (messages, tasks, chats, notes) go over the `GET /api/events` bus.
 
 ## Hybrid brains
 

@@ -1,24 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, onServerEvent, streamChat } from "./api";
 import type { NavView } from "./components/Rail";
 import { Onboarding } from "./components/Onboarding";
 import { SettingsModal } from "./components/SettingsModal";
 import { Workspace } from "./components/Workspace";
 import type {
-  AgentMessage,
   AppSettings,
+  ChatAgent,
   ChatSessionMeta,
-  CrewAgent,
   DownloadProgress,
   EngineStatus,
   FeedItem,
   HardwareResponse,
+  Mode,
   ProviderId,
   ProviderInfo,
+  SubagentState,
   Task,
 } from "./types";
 
 const now = () => new Date().toISOString();
+
+function toChatAgent(a: string): ChatAgent {
+  return a === "assistant" || a === "builder" ? a : "system";
+}
 
 export function App() {
   const [hw, setHw] = useState<HardwareResponse | null>(null);
@@ -30,6 +35,7 @@ export function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [running, setRunning] = useState(false);
+  const [runStatus, setRunStatus] = useState<string | null>(null);
   const [view, setView] = useState<NavView>("chat");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
@@ -37,6 +43,9 @@ export function App() {
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
   const [entered, setEntered] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>("agent");
+  const [paneOpen, setPaneOpen] = useState(false);
+  const [subagents, setSubagents] = useState<SubagentState[]>([]);
   const [dark, setDark] = useState(
     () =>
       localStorage.getItem("localcrew-theme") === "dark" ||
@@ -59,8 +68,10 @@ export function App() {
   }, []);
 
   // ---- Live feed helpers --------------------------------------------------
-  /** Update the most recent non-persisted agent item for `agent`, or create one. */
-  const updateLiveAgent = (agent: CrewAgent, fn: (item: Extract<FeedItem, { kind: "agent" }>) => Extract<FeedItem, { kind: "agent" }>) => {
+  const updateLiveAgent = (
+    agent: ChatAgent,
+    fn: (item: Extract<FeedItem, { kind: "agent" }>) => Extract<FeedItem, { kind: "agent" }>,
+  ) => {
     setFeed((items) => {
       for (let i = items.length - 1; i >= 0; i--) {
         const it = items[i];
@@ -74,19 +85,23 @@ export function App() {
     });
   };
 
-  const mergePersistedMessage = useCallback((m: AgentMessage) => {
-    setFeed((items) => {
-      for (let i = items.length - 1; i >= 0; i--) {
-        const it = items[i];
-        if (it?.kind === "agent" && it.agent === m.agent && !it.persisted) {
-          const next = [...items];
-          next[i] = { ...it, text: m.content, status: "done", persisted: true };
-          return next;
+  const mergePersistedMessage = useCallback(
+    (m: { agent: string; content: string; createdAt: string }) => {
+      const agent = toChatAgent(m.agent);
+      setFeed((items) => {
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i];
+          if (it?.kind === "agent" && it.agent === agent && !it.persisted) {
+            const next = [...items];
+            next[i] = { ...it, text: m.content, status: "done", persisted: true };
+            return next;
+          }
         }
-      }
-      return [...items, { kind: "agent", agent: m.agent, text: m.content, status: "done", persisted: true, ts: m.createdAt }];
-    });
-  }, []);
+        return [...items, { kind: "agent", agent, text: m.content, status: "done", persisted: true, ts: m.createdAt }];
+      });
+    },
+    [],
+  );
 
   // ---- Initial data --------------------------------------------------------
   useEffect(() => {
@@ -97,12 +112,10 @@ export function App() {
       api.tasks().then((r) => setTasks(r.tasks)),
       api.settings().then(setSettings),
     ])
-      .then(() => setEntered((e) => e ?? false)) // decided below once data is in
+      .then(() => setEntered((e) => e ?? false))
       .catch((e) => setLoadError(String(e)));
   }, []);
 
-  // Returning users skip onboarding: a model downloaded, an API key saved, or
-  // past chats present means the app was already set up.
   useEffect(() => {
     if (entered !== false) return;
     const returning =
@@ -156,43 +169,49 @@ export function App() {
           break;
         case "note:created":
           setNotesRefreshKey((k) => k + 1);
+          if (evt.note.sessionId === activeSessionId) {
+            setFeed((f) =>
+              f.some((it) => it.kind === "note" && it.file === evt.note.file)
+                ? f
+                : [...f, { kind: "note", title: evt.note.title, file: evt.note.file, ts: now() }],
+            );
+          }
           break;
         case "provider:updated":
           setProviders(evt.providers);
           break;
       }
     });
-  }, [mergePersistedMessage, refreshModels, refreshProviders]);
+  }, [mergePersistedMessage, refreshModels, refreshProviders, activeSessionId]);
 
   // ---- Actions ---------------------------------------------------------------
-  const agentStatus = useMemo<Record<CrewAgent, "idle" | "working">>(() => {
-    const status: Record<CrewAgent, "idle" | "working"> = { coordinator: "idle", strategist: "idle", builder: "idle" };
-    for (let i = feed.length - 1; i >= 0; i--) {
-      const it = feed[i];
-      if (it?.kind === "agent" && it.agent !== "system" && status[it.agent] === "idle") {
-        if (it.status !== "done") status[it.agent] = "working";
-      }
-    }
-    return status;
-  }, [feed]);
-
   const newChat = useCallback(() => {
     setActiveSessionId(null);
     setFeed([]);
+    setSubagents([]);
+    setPaneOpen(false);
+    setRunStatus(null);
     setView("chat");
   }, []);
 
   const selectSession = useCallback(async (id: string) => {
     const { session } = await api.chat(id);
     setActiveSessionId(id);
+    setMode(session.mode ?? "agent");
     setView("chat");
+    setRunStatus(null);
     setFeed(
-      session.messages.map<FeedItem>((m) =>
-        m.role === "user"
-          ? { kind: "user", text: m.content, ts: m.ts }
-          : { kind: "agent", agent: m.agent ?? "system", text: m.content, status: "done", persisted: true, ts: m.ts },
-      ),
+      session.messages.map<FeedItem>((m) => {
+        if (m.kind === "note") {
+          return { kind: "note", title: m.content.replace(/^Note saved: /, ""), file: m.noteFile ?? "", ts: m.ts };
+        }
+        if (m.role === "user") return { kind: "user", text: m.content, ts: m.ts };
+        return { kind: "agent", agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts };
+      }),
     );
+    const arts = session.artifacts ?? [];
+    setSubagents(arts.map((a) => ({ name: a.name, title: a.title, output: a.output, status: "done" })));
+    setPaneOpen(arts.length > 0);
   }, []);
 
   const deleteSession = useCallback(
@@ -207,10 +226,18 @@ export function App() {
     (prompt: string) => {
       setFeed((f) => [...f, { kind: "user", text: prompt, ts: now() }]);
       setRunning(true);
-      void streamChat({ prompt, sessionId: activeSessionId ?? undefined }, (evt) => {
+      setRunStatus(null);
+      if (mode === "builder") {
+        setSubagents([]);
+        setPaneOpen(true);
+      }
+      void streamChat({ prompt, sessionId: activeSessionId ?? undefined, mode }, (evt) => {
         switch (evt.type) {
           case "run:started":
             setActiveSessionId(evt.sessionId);
+            break;
+          case "run:status":
+            setRunStatus(evt.label);
             break;
           case "agent:status":
             updateLiveAgent(evt.agent, (it) => ({ ...it, status: evt.status }));
@@ -218,12 +245,24 @@ export function App() {
           case "agent:token":
             updateLiveAgent(evt.agent, (it) => ({ ...it, status: "writing", text: it.text + evt.text }));
             break;
-          case "agent:handoff":
-            updateLiveAgent(evt.from, (it) => ({ ...it, status: "done" }));
-            setFeed((f) => [...f, { kind: "handoff", from: evt.from, to: evt.to, summary: evt.summary, items: evt.items, ts: now() }]);
+          case "subagent_assigned":
+            setSubagents((ss) => {
+              const i = ss.findIndex((s) => s.name === evt.subagent);
+              const entry: SubagentState = { name: evt.subagent, title: evt.title, status: "queued", output: "" };
+              return i === -1 ? [...ss, entry] : ss.map((s, j) => (j === i ? entry : s));
+            });
+            break;
+          case "subagent_chunk":
+            setSubagents((ss) =>
+              ss.map((s) => (s.name === evt.subagent ? { ...s, status: "working", output: s.output + evt.text } : s)),
+            );
+            break;
+          case "subagent_done":
+            setSubagents((ss) => ss.map((s) => (s.name === evt.subagent ? { ...s, status: "done" } : s)));
             break;
           case "run:done":
             setRunning(false);
+            setRunStatus(null);
             if (evt.outcome === "error") {
               setFeed((f) => [...f, { kind: "agent", agent: "system", text: `Run failed: ${evt.error ?? "unknown error"}`, status: "done", persisted: true, ts: now() }]);
             }
@@ -233,10 +272,13 @@ export function App() {
         .catch((e) => {
           setFeed((f) => [...f, { kind: "agent", agent: "system", text: String(e), status: "done", persisted: true, ts: now() }]);
         })
-        .finally(() => setRunning(false));
+        .finally(() => {
+          setRunning(false);
+          setRunStatus(null);
+        });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSessionId],
+    [activeSessionId, mode],
   );
 
   const selectProvider = useCallback((id: ProviderId) => {
@@ -285,6 +327,7 @@ export function App() {
         activeSessionId={activeSessionId}
         feed={feed}
         running={running}
+        runStatus={runStatus}
         view={view}
         railCollapsed={railCollapsed}
         dark={dark}
@@ -292,7 +335,11 @@ export function App() {
         progress={progress}
         engineStatus={engineStatus}
         notesRefreshKey={notesRefreshKey}
-        agentStatus={agentStatus}
+        mode={mode}
+        paneOpen={paneOpen}
+        subagents={subagents}
+        onModeChange={setMode}
+        onTogglePane={() => setPaneOpen((o) => !o)}
         onNav={setView}
         onNewChat={newChat}
         onSelectSession={(id) => void selectSession(id)}

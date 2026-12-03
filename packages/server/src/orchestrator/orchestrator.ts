@@ -3,25 +3,30 @@ import type { GbnfJsonSchema } from "node-llama-cpp";
 import type { ChatMessage } from "../engine.js";
 import type { LLMProvider } from "../providers/types.js";
 import {
-  AGENT_PROMPTS,
-  BUILDER_TURN_PROMPT,
-  COORDINATOR_PLAN_PROMPT,
-  COORDINATOR_SYNTH_PROMPT,
-  STRATEGIST_TURN_PROMPT,
-  type AgentKind,
+  AGENT_SYSTEM,
+  BUILDER_PLAN_PROMPT,
+  QA_SYSTEM,
+  SUBAGENT_ORDER,
+  SUBAGENT_PROMPTS,
+  type ChatAgent,
+  type Mode,
+  type SubAgent,
 } from "./prompts.js";
 
 export type CrewEvent =
-  | { type: "run:started"; runId: string; sessionId: string; taskId: number }
-  | { type: "agent:status"; runId: string; agent: AgentKind; status: "thinking" | "writing" | "done" }
-  | { type: "agent:token"; runId: string; agent: AgentKind; text: string }
-  | { type: "agent:handoff"; runId: string; from: AgentKind; to: AgentKind; summary: string; items?: string[] }
+  | { type: "run:started"; runId: string; sessionId: string; taskId?: number; mode: Mode }
+  | { type: "run:status"; runId: string; label: string }
+  | { type: "agent:status"; runId: string; agent: ChatAgent; status: "thinking" | "writing" | "done" }
+  | { type: "agent:token"; runId: string; agent: ChatAgent; text: string }
+  | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
+  | { type: "subagent_chunk"; runId: string; subagent: SubAgent; text: string }
+  | { type: "subagent_done"; runId: string; subagent: SubAgent }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
 export interface Subtask {
+  subagent: SubAgent;
   title: string;
   detail?: string;
-  assignee?: "strategist" | "builder";
 }
 
 export interface PlanOutput {
@@ -32,30 +37,39 @@ export interface PlanOutput {
   subtasks: Subtask[];
 }
 
-export interface CrewRunResult {
+export interface SubagentArtifact {
+  name: SubAgent;
+  title: string;
+  output: string;
+  ts: string;
+}
+
+export interface RunResult {
   outcome: "completed" | "clarify" | "error";
   title: string;
   tags: string[];
-  agentsInvolved: AgentKind[];
-  plan?: PlanOutput;
+  /** Sub-agent artifacts produced in builder mode. */
+  artifacts: SubagentArtifact[];
   brief?: string;
   deliverable?: string;
   final?: string;
   error?: string;
 }
 
-export interface CrewRunOptions {
+export interface RunChatOptions {
   runId?: string;
   sessionId: string;
-  taskId: number;
+  taskId?: number;
   prompt: string;
+  mode: Mode;
   /** Earlier user/assistant messages from the same session (already trimmed). */
   history: ChatMessage[];
   provider: LLMProvider;
-  /** Run-scoped SSE events (tokens, handoffs, status). */
   emit: (evt: CrewEvent) => void;
-  /** Persist a finished agent message (session file + DB + global bus). */
-  recordMessage: (agent: AgentKind | "system", content: string) => void;
+  /** Persist a finished main-chat message (session file + DB + global bus). */
+  recordMessage: (agent: ChatAgent, content: string) => void;
+  /** Persist a finished sub-agent artifact (builder mode). */
+  recordArtifact?: (a: SubagentArtifact) => void;
 }
 
 const PLAN_SCHEMA = {
@@ -70,19 +84,18 @@ const PLAN_SCHEMA = {
       items: {
         type: "object",
         properties: {
+          subagent: { type: "string", enum: SUBAGENT_ORDER },
           title: { type: "string" },
           detail: { type: "string" },
-          assignee: { type: "string", enum: ["strategist", "builder"] },
         },
-        required: ["title"],
+        required: ["subagent", "title"],
       },
     },
   },
   required: ["needsClarification", "title", "subtasks"],
 } as unknown as GbnfJsonSchema;
 
-const MAX_TOKENS = { plan: 512, turn: 2048, synth: 1024 };
-const HISTORY_TURNS = 12;
+const MAX_TOKENS = { plan: 512, sub: 2048, qa: 1024 };
 
 /** Extract and parse the first JSON object in model output. */
 function parsePlan(text: string): PlanOutput | null {
@@ -91,16 +104,20 @@ function parsePlan(text: string): PlanOutput | null {
   if (start === -1 || end <= start) return null;
   try {
     const raw = JSON.parse(text.slice(start, end + 1)) as Partial<PlanOutput>;
+    const subs = Array.isArray(raw.subtasks)
+      ? raw.subtasks
+          .filter((s): s is Subtask => typeof s === "object" && s !== null && typeof (s as Subtask).title === "string")
+          .map((s) => ({
+            ...s,
+            subagent: SUBAGENT_ORDER.includes(s.subagent) ? s.subagent : ("executor" as const),
+          }))
+      : [];
     return {
       needsClarification: Boolean(raw.needsClarification),
       question: typeof raw.question === "string" ? raw.question : undefined,
       title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Untitled task",
       tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 4) : [],
-      subtasks: Array.isArray(raw.subtasks)
-        ? raw.subtasks
-            .filter((s): s is Subtask => typeof s === "object" && s !== null && typeof (s as Subtask).title === "string")
-            .slice(0, 6)
-        : [],
+      subtasks: subs,
     };
   } catch {
     return null;
@@ -111,152 +128,179 @@ function fallbackPlan(prompt: string): PlanOutput {
   return {
     needsClarification: false,
     title: prompt.split(/\s+/).slice(0, 8).join(" ").slice(0, 60) || "Untitled task",
-    tags: [],
+    tags: ["crew-run"],
     subtasks: [
-      { title: "Plan the approach", assignee: "strategist" },
-      { title: prompt, detail: "Produce the full deliverable", assignee: "builder" },
+      { subagent: "architect", title: "Structure the approach", detail: prompt },
+      { subagent: "executor", title: "Draft the deliverable", detail: prompt },
+      { subagent: "reviewer", title: "Verify and polish", detail: "Check quality against the goal" },
     ],
   };
 }
 
 /**
- * The 3-agent crew state machine:
- *   Coordinator (plan/clarify) → Strategist (brief) → Builder (deliverable)
- *   → Coordinator (synthesis).
- * All turns go through one shared LLMProvider — one model in RAM when local.
+ * Mode-aware runner:
+ *  - "qa":      one fast conversational turn, no sub-agents, no note.
+ *  - "agent":   one structured agent turn (clarify-if-needed + direct answer).
+ *  - "builder": Builder lead plans, then Architect → Executor → Reviewer
+ *               sub-agents stream into the right split-pane; the Reviewer's
+ *               polished output is posted as the final deliverable.
  */
-export async function runCrew(opts: CrewRunOptions): Promise<CrewRunResult> {
+export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   const runId = opts.runId ?? crypto.randomUUID();
-  const { provider, emit, recordMessage, sessionId, taskId } = opts;
-  const agentsInvolved: AgentKind[] = [];
+  const { provider, emit, recordMessage, sessionId, mode } = opts;
+  const artifacts: SubagentArtifact[] = [];
 
-  const result: CrewRunResult = {
-    outcome: "error",
-    title: "Untitled task",
-    tags: [],
-    agentsInvolved,
-  };
+  const result: RunResult = { outcome: "error", title: "Untitled task", tags: [], artifacts };
 
-  emit({ type: "run:started", runId, sessionId, taskId });
+  emit({ type: "run:started", runId, sessionId, taskId: opts.taskId, mode });
 
   if (!provider.isReady()) {
     result.error = provider.readyHint() ?? "Provider not ready";
-    recordMessage("system", `Cannot run crew: ${result.error}`);
+    recordMessage("system", `Cannot run: ${result.error}`);
     emit({ type: "run:done", runId, sessionId, outcome: "error", error: result.error });
     return result;
   }
 
-  const status = (agent: AgentKind, s: "thinking" | "writing" | "done") =>
-    emit({ type: "agent:status", runId, agent, status: s });
-  const handoff = (from: AgentKind, to: AgentKind, summary: string, items?: string[]) =>
-    emit({ type: "agent:handoff", runId, from, to, summary, items });
-
-  /** Run one agent turn; streams tokens when `stream` is set. */
-  const turn = async (
-    agent: AgentKind,
+  /** One visible main-chat turn (qa/agent) — streams tokens. */
+  const visibleTurn = async (
+    agent: Exclude<ChatAgent, "system">,
     systemPrompt: string,
     messages: ChatMessage[],
-    opts2: { schema?: GbnfJsonSchema; stream?: boolean; maxTokens?: number; record?: boolean },
+    maxTokens: number,
   ): Promise<string> => {
-    if (!agentsInvolved.includes(agent)) agentsInvolved.push(agent);
-    status(agent, "thinking");
+    emit({ type: "agent:status", runId, agent, status: "thinking" });
     let acc = "";
     let streamed = false;
     const text = await provider.generateTurn({
-      systemPrompt: `${AGENT_PROMPTS[agent].system}\n\n${systemPrompt}`,
+      systemPrompt,
       messages,
-      jsonSchema: opts2.schema,
-      maxTokens: opts2.maxTokens,
-      onToken: opts2.stream
-        ? (t) => {
-            if (!streamed) {
-              streamed = true;
-              status(agent, "writing");
-            }
-            acc += t;
-            emit({ type: "agent:token", runId, agent, text: t });
-          }
-        : undefined,
+      maxTokens,
+      onToken: (t) => {
+        if (!streamed) {
+          streamed = true;
+          emit({ type: "agent:status", runId, agent, status: "writing" });
+        }
+        acc += t;
+        emit({ type: "agent:token", runId, agent, text: t });
+      },
     });
-    status(agent, "done");
-    const output = acc || text;
-    if (opts2.record !== false) recordMessage(agent, output);
-    return output;
+    emit({ type: "agent:status", runId, agent, status: "done" });
+    const out = acc || text;
+    recordMessage(agent, out);
+    return out;
   };
 
+  /** One sub-agent turn — streams into the right split-pane only. */
+  const subTurn = async (
+    subagent: SubAgent,
+    title: string,
+    messages: ChatMessage[],
+  ): Promise<string> => {
+    const out = await provider.generateTurn({
+      systemPrompt: SUBAGENT_PROMPTS[subagent].system,
+      messages,
+      maxTokens: MAX_TOKENS.sub,
+      onToken: (t) => emit({ type: "subagent_chunk", runId, subagent, text: t }),
+    });
+    emit({ type: "subagent_done", runId, subagent });
+    const artifact: SubagentArtifact = { name: subagent, title, output: out, ts: new Date().toISOString() };
+    artifacts.push(artifact);
+    opts.recordArtifact?.(artifact);
+    return out;
+  };
+
+  const historyTail = (n: number) => opts.history.slice(-n);
+
   try {
-    // 1) Coordinator: interpret + plan (or ask a clarifying question).
-    const planText = await turn("coordinator", COORDINATOR_PLAN_PROMPT, opts.history.slice(-HISTORY_TURNS).concat({
-      role: "user",
-      content: opts.prompt,
-    }), { schema: PLAN_SCHEMA, maxTokens: MAX_TOKENS.plan, record: false });
+    // ---- Q&A -----------------------------------------------------------------
+    if (mode === "qa") {
+      result.title = opts.prompt.slice(0, 60);
+      result.final = await visibleTurn("assistant", QA_SYSTEM, historyTail(10).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.qa);
+      result.outcome = "completed";
+      emit({ type: "run:done", runId, sessionId, outcome: "completed" });
+      return result;
+    }
+
+    // ---- Agent -----------------------------------------------------------------
+    if (mode === "agent") {
+      result.title = opts.prompt.slice(0, 60);
+      result.final = await visibleTurn("assistant", AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.sub);
+      result.deliverable = result.final;
+      result.outcome = "completed";
+      emit({ type: "run:done", runId, sessionId, outcome: "completed" });
+      return result;
+    }
+
+    // ---- Builder -----------------------------------------------------------------
+    emit({ type: "run:status", runId, label: "Builder is breaking down the task…" });
+    emit({ type: "agent:status", runId, agent: "builder", status: "thinking" });
+
+    const planText = await provider.generateTurn({
+      systemPrompt: BUILDER_PLAN_PROMPT,
+      messages: historyTail(4).concat({ role: "user", content: opts.prompt }),
+      jsonSchema: PLAN_SCHEMA,
+      maxTokens: MAX_TOKENS.plan,
+    });
+    emit({ type: "agent:status", runId, agent: "builder", status: "done" });
 
     const plan = parsePlan(planText) ?? fallbackPlan(opts.prompt);
-    result.plan = plan;
     result.title = plan.title;
     result.tags = plan.tags.length ? plan.tags : ["crew-run"];
 
     if (plan.needsClarification && plan.question) {
-      status("coordinator", "done");
-      recordMessage("coordinator", plan.question);
+      recordMessage("builder", plan.question);
       result.outcome = "clarify";
       result.final = plan.question;
       emit({ type: "run:done", runId, sessionId, outcome: "clarify" });
       return result;
     }
 
-    recordMessage("coordinator", `Plan: ${plan.title} — ${plan.subtasks.length} subtask(s).`);
-    handoff("coordinator", "strategist", plan.title, plan.subtasks.map((s) => s.title));
+    // Assign sub-tasks (fill missing slots from the canonical order).
+    const assignments = SUBAGENT_ORDER.map((name, i) => {
+      const s = plan.subtasks.find((t) => t.subagent === name) ?? plan.subtasks[i];
+      return { subagent: name, title: s?.title ?? SUBAGENT_PROMPTS[name].label, detail: s?.detail };
+    });
+    emit({ type: "run:status", runId, label: `Builder → assigning ${assignments.length} sub-tasks` });
+    for (const a of assignments) {
+      emit({ type: "subagent_assigned", runId, subagent: a.subagent, title: a.title });
+    }
 
-    // 2) Strategist: execution brief.
-    const brief = await turn(
-      "strategist",
-      STRATEGIST_TURN_PROMPT,
-      [
-        {
-          role: "user",
-          content: `Goal: ${opts.prompt}\n\nSubtasks:\n${plan.subtasks.map((s, i) => `${i + 1}. [${s.assignee ?? "builder"}] ${s.title}${s.detail ? ` — ${s.detail}` : ""}`).join("\n")}`,
-        },
-      ],
-      { stream: true, maxTokens: MAX_TOKENS.turn },
-    );
-    result.brief = brief;
-    handoff("strategist", "builder", "Execution brief ready");
+    // Architect → Executor → Reviewer, each seeing upstream output.
+    const spec = await subTurn("architect", assignments[0].title, [
+      {
+        role: "user",
+        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[0].title}${assignments[0].detail ? ` — ${assignments[0].detail}` : ""}`,
+      },
+    ]);
+    emit({ type: "run:status", runId, label: "Architect done — Executor drafting…" });
 
-    // 3) Builder: deliverable.
-    const deliverable = await turn(
-      "builder",
-      BUILDER_TURN_PROMPT,
-      [
-        {
-          role: "user",
-          content: `Goal: ${opts.prompt}\n\nExecution brief:\n${brief}`,
-        },
-      ],
-      { stream: true, maxTokens: MAX_TOKENS.turn },
-    );
-    result.deliverable = deliverable;
-    handoff("builder", "coordinator", "Deliverable ready for synthesis");
+    const draft = await subTurn("executor", assignments[1].title, [
+      {
+        role: "user",
+        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[1].title}${assignments[1].detail ? ` — ${assignments[1].detail}` : ""}\n\nArchitect's spec:\n${spec}`,
+      },
+    ]);
+    emit({ type: "run:status", runId, label: "Executor done — Reviewer polishing…" });
 
-    // 4) Coordinator: synthesize the final human-friendly answer.
-    const final = await turn(
-      "coordinator",
-      COORDINATOR_SYNTH_PROMPT,
-      [
-        {
-          role: "user",
-          content: `Original request: ${opts.prompt}\n\nDeliverable produced by the Builder:\n${deliverable}`,
-        },
-      ],
-      { stream: true, maxTokens: MAX_TOKENS.synth },
-    );
-    result.final = final;
+    const polished = await subTurn("reviewer", assignments[2].title, [
+      {
+        role: "user",
+        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[2].title}${assignments[2].detail ? ` — ${assignments[2].detail}` : ""}\n\nArchitect's spec:\n${spec}\n\nExecutor's draft:\n${draft}`,
+      },
+    ]);
+
+    // Post the polished deliverable to the main chat.
+    emit({ type: "run:status", runId, label: "Done — deliverable ready" });
+    recordMessage("builder", polished);
+    result.brief = spec;
+    result.deliverable = polished;
+    result.final = polished;
     result.outcome = "completed";
     emit({ type: "run:done", runId, sessionId, outcome: "completed" });
     return result;
   } catch (err) {
     result.error = err instanceof Error ? err.message : String(err);
-    recordMessage("system", `Crew run failed: ${result.error}`);
+    recordMessage("system", `Run failed: ${result.error}`);
     emit({ type: "run:done", runId, sessionId, outcome: "error", error: result.error });
     return result;
   }

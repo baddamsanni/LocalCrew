@@ -51,13 +51,21 @@ export interface Task {
   updatedAt: string;
 }
 
-export type AgentKind = "coordinator" | "strategist" | "builder" | "system";
-export type CrewAgent = Exclude<AgentKind, "system">;
+// ---- Lifecycle modes -------------------------------------------------------
+
+/** Three lifecycle modes on the UI toggle. */
+export type Mode = "qa" | "agent" | "builder";
+
+/** Builder-mode sub-agents shown in the right split-pane. */
+export type SubAgent = "architect" | "executor" | "reviewer";
+
+/** Visible main-chat agent names. */
+export type ChatAgent = "assistant" | "builder" | "system";
 
 export interface AgentMessage {
   id: number;
   taskId: number | null;
-  agent: AgentKind;
+  agent: ChatAgent | "coordinator" | "strategist";
   content: string;
   createdAt: string;
 }
@@ -67,6 +75,7 @@ export interface ChatSessionMeta {
   title: string;
   provider: string;
   model: string;
+  mode?: Mode;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -74,13 +83,23 @@ export interface ChatSessionMeta {
 
 export interface SessionMessage {
   role: "user" | "assistant";
-  agent?: AgentKind;
+  agent?: ChatAgent;
   content: string;
+  ts: string;
+  kind?: "text" | "note";
+  noteFile?: string;
+}
+
+export interface SubagentArtifact {
+  name: SubAgent;
+  title: string;
+  output: string;
   ts: string;
 }
 
 export interface ChatSession extends ChatSessionMeta {
   messages: SessionMessage[];
+  artifacts?: SubagentArtifact[];
 }
 
 export interface NoteMeta {
@@ -145,14 +164,25 @@ export type ServerEvent =
 
 /** Run-scoped events streamed by POST /api/chat/stream. */
 export type CrewEvent =
-  | { type: "run:started"; runId: string; sessionId: string; taskId: number }
-  | { type: "agent:status"; runId: string; agent: CrewAgent; status: "thinking" | "writing" | "done" }
-  | { type: "agent:token"; runId: string; agent: CrewAgent; text: string }
-  | { type: "agent:handoff"; runId: string; from: CrewAgent; to: CrewAgent; summary: string; items?: string[] }
+  | { type: "run:started"; runId: string; sessionId: string; taskId?: number; mode: Mode }
+  | { type: "run:status"; runId: string; label: string }
+  | { type: "agent:status"; runId: string; agent: ChatAgent; status: "thinking" | "writing" | "done" }
+  | { type: "agent:token"; runId: string; agent: ChatAgent; text: string }
+  | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
+  | { type: "subagent_chunk"; runId: string; subagent: SubAgent; text: string }
+  | { type: "subagent_done"; runId: string; subagent: SubAgent }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
-/** Items rendered in the chat feed (live run + persisted history). */
+/** Live sub-agent card state for the right split-pane. */
+export interface SubagentState {
+  name: SubAgent;
+  title: string;
+  status: "queued" | "working" | "done";
+  output: string;
+}
+
+/** Items rendered in the chat feed. */
 export type FeedItem =
   | { kind: "user"; text: string; ts: string }
-  | { kind: "agent"; agent: AgentKind; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string }
-  | { kind: "handoff"; from: CrewAgent; to: CrewAgent; summary: string; items?: string[]; ts: string };
+  | { kind: "agent"; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string }
+  | { kind: "note"; title: string; file: string; ts: string };
