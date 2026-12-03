@@ -89,6 +89,8 @@ export function App() {
     (m: { agent: string; content: string; createdAt: string }) => {
       const agent = toChatAgent(m.agent);
       setFeed((items) => {
+        // Dedupe: the same persisted message can also arrive via run:done.
+        if (items.some((it) => it.kind === "agent" && it.agent === agent && it.text === m.content)) return items;
         for (let i = items.length - 1; i >= 0; i--) {
           const it = items[i];
           if (it?.kind === "agent" && it.agent === agent && !it.persisted) {
@@ -227,10 +229,7 @@ export function App() {
       setFeed((f) => [...f, { kind: "user", text: prompt, ts: now() }]);
       setRunning(true);
       setRunStatus(null);
-      if (mode === "builder") {
-        setSubagents([]);
-        setPaneOpen(true);
-      }
+      if (mode === "builder") setSubagents([]);
       void streamChat({ prompt, sessionId: activeSessionId ?? undefined, mode }, (evt) => {
         switch (evt.type) {
           case "run:started":
@@ -246,6 +245,7 @@ export function App() {
             updateLiveAgent(evt.agent, (it) => ({ ...it, status: "writing", text: it.text + evt.text }));
             break;
           case "subagent_assigned":
+            setPaneOpen(true); // open the workbench drawer on first real assignment
             setSubagents((ss) => {
               const i = ss.findIndex((s) => s.name === evt.subagent);
               const entry: SubagentState = { name: evt.subagent, title: evt.title, status: "queued", output: "" };
@@ -263,8 +263,15 @@ export function App() {
           case "run:done":
             setRunning(false);
             setRunStatus(null);
+            // Drop live bubbles that ended with no text (e.g. builder's plan turn).
+            setFeed((f) => f.filter((it) => !(it.kind === "agent" && !it.persisted && it.text.trim() === "")));
             if (evt.outcome === "error") {
-              setFeed((f) => [...f, { kind: "agent", agent: "system", text: `Run failed: ${evt.error ?? "unknown error"}`, status: "done", persisted: true, ts: now() }]);
+              const text = `Run failed: ${evt.error ?? "unknown error"}`;
+              setFeed((f) =>
+                f.some((it) => it.kind === "agent" && it.text === text)
+                  ? f
+                  : [...f, { kind: "agent", agent: "system", text, status: "done", persisted: true, ts: now() }],
+              );
             }
             break;
         }

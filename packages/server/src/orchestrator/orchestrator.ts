@@ -101,8 +101,13 @@ const PLAN_SCHEMA = {
 
 const MAX_TOKENS = { plan: 512, sub: 2048, qa: 1024 };
 
+const GREETING_WORDS = "hi+|hello|hey+|yo|sup|hiya|howdy|hola|good\\s+(morning|afternoon|evening|day)";
 const GREETING_RE =
   /^(hi+|hello|hey+|yo|sup|hiya|howdy|hola|good\s+(morning|afternoon|evening|day)|thanks|thank\s*you|thx|ok|okay|cool|nice|lol|bye|goodbye)[\s!?.…~]*$/i;
+const LEADING_FILLER_RE = new RegExp(
+  `^(?:${GREETING_WORDS}|thanks|thank\\s*you|ok|okay|so|well|um|uh|please|btw)[\\s,!.…~:-]+`,
+  "i",
+);
 const CAPABILITY_RE =
   /^(can|could|do|does|are|is|will|would)\s+(you|u|it|this|localcrew|the\s+(app|tool|model|crew|agents?))\b/i;
 const META_Q_RE = /^(what|who|how)\s+(can|could|do|does|are)\s+(you|u|the\s+app|localcrew|this)\b/i;
@@ -112,13 +117,23 @@ const BUILD_VERB_RE = /\b(build|create|write|draft|make|generate|design|plan|cod
  * Lightweight intent check: greetings, casual chat, capability/yes-no and
  * "what can you do" questions should get a direct conversational answer in
  * every mode — never the 3-sub-agent pipeline or a workspace note.
+ * Leading greetings/fillers are stripped first so "hi can you edit pdf?"
+ * still matches the capability pattern.
  */
 export function isConversational(prompt: string): boolean {
   const p = prompt.trim().replace(/\s+/g, " ");
   if (GREETING_RE.test(p)) return true;
-  if ((CAPABILITY_RE.test(p) || META_Q_RE.test(p)) && !BUILD_VERB_RE.test(p)) return true;
-  // Very short non-imperative messages ("what's up", "hmm interesting").
-  if (p.length <= 30 && p.split(" ").length <= 4 && !BUILD_VERB_RE.test(p) && /[?]/.test(p)) return true;
+  // Strip one or more leading filler/greeting chunks: "hi, ok can you…" → "can you…"
+  let q = p;
+  for (;;) {
+    const s = q.replace(LEADING_FILLER_RE, "").trim();
+    if (s === q) break;
+    q = s;
+  }
+  if (!q) return true; // nothing but fillers
+  if ((CAPABILITY_RE.test(q) || META_Q_RE.test(q)) && !BUILD_VERB_RE.test(q)) return true;
+  // Very short non-imperative questions ("what's up?").
+  if (q.length <= 30 && q.split(" ").length <= 4 && !BUILD_VERB_RE.test(q) && /[?]/.test(q)) return true;
   return false;
 }
 
@@ -222,27 +237,32 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     title: string,
     messages: ChatMessage[],
   ): Promise<string> => {
-    let acc = "";
-    const text = await provider.generateTurn({
-      systemPrompt: SUBAGENT_PROMPTS[subagent].system,
-      messages,
-      maxTokens: MAX_TOKENS.sub,
-      onToken: (t) => {
-        acc += t;
-        emit({ type: "subagent_chunk", runId, subagent, text: t });
-      },
-    });
-    const out = acc || text;
-    // Never silently mark an empty sub-agent response as Done — surface it.
-    if (!out.trim()) {
-      const label = SUBAGENT_PROMPTS[subagent].label;
-      throw new Error(`${label} returned an empty response — the model produced no output for its assignment`);
+    const label = SUBAGENT_PROMPTS[subagent].label;
+    // Providers occasionally return empty output — retry once before failing.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let acc = "";
+      const text = await provider.generateTurn({
+        systemPrompt: SUBAGENT_PROMPTS[subagent].system,
+        messages,
+        maxTokens: MAX_TOKENS.sub,
+        onToken: (t) => {
+          acc += t;
+          emit({ type: "subagent_chunk", runId, subagent, text: t });
+        },
+      });
+      const out = acc || text;
+      if (!out.trim()) {
+        if (attempt === 0) emit({ type: "run:status", runId, label: `${label} returned nothing — retrying…` });
+        continue;
+      }
+      emit({ type: "subagent_done", runId, subagent });
+      const artifact: SubagentArtifact = { name: subagent, title, output: out, ts: new Date().toISOString() };
+      artifacts.push(artifact);
+      opts.recordArtifact?.(artifact);
+      return out;
     }
-    emit({ type: "subagent_done", runId, subagent });
-    const artifact: SubagentArtifact = { name: subagent, title, output: out, ts: new Date().toISOString() };
-    artifacts.push(artifact);
-    opts.recordArtifact?.(artifact);
-    return out;
+    // Never silently mark an empty sub-agent response as Done — surface it.
+    throw new Error(`${label} returned an empty response — the model produced no output for its assignment`);
   };
 
   /** Conversational fallback used when a non-qa mode gets casual chat. */

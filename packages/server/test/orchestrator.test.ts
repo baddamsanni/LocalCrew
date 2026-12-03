@@ -147,7 +147,7 @@ describe("runChat — builder mode", () => {
 });
 
 describe("runChat — intent guardrails", () => {
-  it.each(["hi", "hello!", "can you edit a pdf file?", "what can you do?"])(
+  it.each(["hi", "hello!", "hi can you edit a pdf file?", "ok can you help me?", "can you edit a pdf file?", "what can you do?"])(
     "answers '%s' conversationally in builder mode — no sub-agents, no note",
     async (prompt) => {
       const { events, messages, artifacts, run } = harness(new FakeProvider(GOOD_PLAN), "builder");
