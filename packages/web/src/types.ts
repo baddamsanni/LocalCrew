@@ -122,6 +122,26 @@ export interface Note extends NoteMeta {
 
 export type ProviderId = "local" | "openrouter";
 
+export interface ConnectorState {
+  telegram: {
+    enabled: boolean;
+    running: boolean;
+    hasToken: boolean;
+    paired: boolean;
+    chatId?: number;
+    pairingCode?: string;
+  };
+  localMac: {
+    /** User's toggle intent. */
+    enabled: boolean;
+    /** Actually usable (enabled && local brain active). */
+    active: boolean;
+    /** Locked because a cloud brain is active / no local model loaded. */
+    locked: boolean;
+    allowedPaths: string[];
+  };
+}
+
 /** Hosted OpenAI-compatible services selectable in the CREW BRAIN dropdown. */
 export type CloudService = "openrouter" | "fireworks" | "openai" | "vertex" | "custom";
 
@@ -176,7 +196,8 @@ export type ServerEvent =
   | { type: "chat:saved"; session: ChatSessionMeta }
   | { type: "chat:deleted"; sessionId: string }
   | { type: "note:created"; note: NoteMeta }
-  | { type: "provider:updated"; providers: ProviderInfo[] };
+  | { type: "provider:updated"; providers: ProviderInfo[] }
+  | { type: "connector:updated"; connectors: ConnectorState };
 
 /** Run-scoped events streamed by POST /api/chat/stream. */
 export type CrewEvent =

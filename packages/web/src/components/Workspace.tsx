@@ -13,6 +13,7 @@ import type {
   Task,
 } from "../types";
 import { ChatFeed } from "./ChatFeed";
+import { ConnectorsView } from "./ConnectorsView";
 import { CrewBrain, type CloudCfg } from "./CrewBrain";
 import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
@@ -34,6 +35,8 @@ export interface WorkspaceProps {
   progress: Record<string, DownloadProgress>;
   engineStatus: EngineStatus;
   notesRefreshKey: number;
+  connectorsActive: boolean;
+  connectorsRefreshKey: number;
   mode: Mode;
   paneOpen: boolean;
   subagents: SubagentState[];
@@ -83,6 +86,7 @@ export function Workspace(props: WorkspaceProps) {
         sessions={props.sessions}
         activeSessionId={props.activeSessionId}
         dark={props.dark}
+        connectorsActive={props.connectorsActive}
         onToggleDark={props.onToggleDark}
         onNav={props.onNav}
         onNewChat={props.onNewChat}
@@ -116,7 +120,9 @@ export function Workspace(props: WorkspaceProps) {
               onOpenSettings={props.onOpenSettings}
             />
           ) : (
-            <span className="text-sm font-medium">Agent notes</span>
+            <span className="text-sm font-medium">
+              {props.view === "notes" ? "Agent notes" : "Connectors"}
+            </span>
           )}
 
           <div className="ml-auto flex items-center gap-2">
@@ -204,8 +210,10 @@ export function Workspace(props: WorkspaceProps) {
               </div>
             )}
           </div>
-        ) : (
+        ) : props.view === "notes" ? (
           <NotesView refreshKey={props.notesRefreshKey} />
+        ) : (
+          <ConnectorsView refreshKey={props.connectorsRefreshKey} />
         )}
       </div>
     </div>

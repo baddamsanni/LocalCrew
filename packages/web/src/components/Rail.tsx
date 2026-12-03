@@ -2,6 +2,7 @@ import {
   FileText,
   MessageSquare,
   Moon,
+  Plug,
   Plus,
   Settings,
   Sun,
@@ -9,7 +10,7 @@ import {
 } from "lucide-react";
 import type { ChatSessionMeta } from "../types";
 
-export type NavView = "chat" | "notes";
+export type NavView = "chat" | "notes" | "connectors";
 
 interface Props {
   collapsed: boolean;
@@ -17,6 +18,7 @@ interface Props {
   sessions: ChatSessionMeta[];
   activeSessionId: string | null;
   dark: boolean;
+  connectorsActive: boolean;
   onToggleDark: () => void;
   onNav: (v: NavView) => void;
   onNewChat: () => void;
@@ -58,6 +60,13 @@ export function Rail(props: Props) {
           active={view === "notes"}
           onClick={() => props.onNav("notes")}
         />
+        <NavItem
+          icon={<Plug size={15} />}
+          label="Connectors"
+          active={view === "connectors"}
+          onClick={() => props.onNav("connectors")}
+          badge={props.connectorsActive ? "on" : undefined}
+        />
       </nav>
 
       {view === "chat" && (
@@ -98,7 +107,7 @@ export function Rail(props: Props) {
           )}
         </div>
       )}
-      {view === "notes" && <div className="flex-1" />}
+      {view !== "chat" && <div className="flex-1" />}
 
       <div className="flex items-center gap-1 border-t border-zinc-200 p-2 dark:border-zinc-800">
         <button
@@ -120,7 +129,7 @@ export function Rail(props: Props) {
   );
 }
 
-function NavItem({ icon, label, active, onClick }: { icon: React.ReactNode; label: string; active: boolean; onClick: () => void }) {
+function NavItem({ icon, label, active, onClick, badge }: { icon: React.ReactNode; label: string; active: boolean; onClick: () => void; badge?: string }) {
   return (
     <button
       onClick={onClick}
@@ -131,7 +140,8 @@ function NavItem({ icon, label, active, onClick }: { icon: React.ReactNode; labe
       }`}
     >
       {icon}
-      {label}
+      <span className="flex-1 text-left">{label}</span>
+      {badge === "on" && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
     </button>
   );
 }

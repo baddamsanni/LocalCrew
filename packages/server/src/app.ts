@@ -7,11 +7,14 @@ import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ProviderId } from "./
 import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
 import { Engine } from "./engine.js";
-import { emitEvent, onEvent, type AgentMessagePayload, type TaskPayload } from "./events.js";
+import { emitEvent, onEvent, type AgentMessagePayload, type ConnectorStatePayload, type TaskPayload } from "./events.js";
 import { detectHardware, type HardwareSpecs } from "./hardware.js";
 import { getModelById } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
+import { expandHome, LocalMacTools } from "./connectors/localMac.js";
+import { runConnectorTurn } from "./connectors/runner.js";
+import { TelegramBridge } from "./connectors/telegram.js";
 import { runChat, type CrewEvent } from "./orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "./orchestrator/prompts.js";
 import { ensureDirs, MODELS_DIR } from "./paths.js";
@@ -33,6 +36,8 @@ export interface BuildResult {
   providers: ProviderManager;
   workspace: WorkspaceStore;
   config: ConfigStore;
+  telegram: TelegramBridge;
+  macTools: LocalMacTools;
 }
 
 const SSE_HEADERS = {
@@ -85,6 +90,110 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   const emitProviders = () =>
     emitEvent({ type: "provider:updated", providers: providers.list() });
 
+  // ---- Connectors ---------------------------------------------------------------
+  const localBrainActive = () => {
+    const local = providers.list().find((p) => p.id === "local");
+    return providers.activeId() === "local" && Boolean(local?.ready);
+  };
+
+  const localMacActive = () => config.get().connectors.localMac.enabled && localBrainActive();
+
+  const macTools = new LocalMacTools({
+    allowedPaths: () => config.get().connectors.localMac.allowedPaths,
+    isLocalBrain: localBrainActive,
+    sendDocument: async (filePath, caption) => {
+      const chatId = config.get().connectors.telegram.allowedChatId;
+      if (chatId === undefined) throw new Error("No Telegram chat is paired yet");
+      await telegram.sendDocument(chatId, filePath, caption);
+    },
+  });
+
+  const connectorState = (): ConnectorStatePayload => {
+    const t = config.get().connectors.telegram;
+    const m = config.get().connectors.localMac;
+    return {
+      telegram: {
+        enabled: t.enabled,
+        running: telegram.isRunning,
+        hasToken: Boolean(t.botToken),
+        paired: t.allowedChatId !== undefined,
+        chatId: t.allowedChatId,
+        pairingCode: telegram.pendingPairingCode,
+      },
+      localMac: {
+        enabled: m.enabled,
+        active: localMacActive(),
+        locked: providers.activeId() !== "local" || !localBrainActive(),
+        allowedPaths: m.allowedPaths,
+      },
+    };
+  };
+
+  const emitConnectors = () => emitEvent({ type: "connector:updated", connectors: connectorState() });
+
+  /** Handle a prompt arriving from the paired Telegram chat. */
+  async function handleTelegramPrompt(chatId: number, text: string): Promise<string> {
+    const provider = providers.active();
+    if (!provider.isReady()) return `Crew brain not ready: ${provider.readyHint() ?? "load a model or add an API key"}`;
+
+    const cfg = config.get();
+    const sessions = cfg.connectors.telegram.sessions ?? {};
+    let session = sessions[String(chatId)] ? workspace.getSession(sessions[String(chatId)]) : undefined;
+    if (!session) {
+      session = workspace.createSession({
+        title: `Telegram: ${text.slice(0, 50)}`,
+        provider: provider.id,
+        model: provider.modelName,
+        mode: "agent",
+      });
+      config.update({
+        connectors: {
+          ...cfg.connectors,
+          telegram: { ...cfg.connectors.telegram, sessions: { ...sessions, [String(chatId)]: session.id } },
+        },
+      });
+      emitEvent({ type: "chat:saved", session });
+    }
+    session = workspace.appendMessage(session.id, { role: "user", content: text, ts: new Date().toISOString() })!;
+
+    const history = session.messages
+      .slice(0, -1)
+      .filter((m) => m.kind !== "note")
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const reply = await runConnectorTurn({
+      provider,
+      history,
+      prompt: text,
+      tools: localMacActive() ? macTools : undefined,
+      recordAssistant: (content) => {
+        const msg = db.addAgentMessage(null, "assistant", content);
+        emitEvent({ type: "agent:message", message: { ...msg, sessionId: session!.id } });
+        session = workspace.appendMessage(session!.id, {
+          role: "assistant",
+          agent: "assistant",
+          content,
+          ts: new Date().toISOString(),
+        });
+      },
+    });
+    emitEvent({ type: "chat:saved", session: workspace.getSession(session!.id)! });
+    return reply || "(empty reply)";
+  }
+
+  const telegram = new TelegramBridge({
+    getConfig: () => config.get().connectors.telegram,
+    updateConfig: (patch) => {
+      const c = config.get().connectors;
+      config.update({ connectors: { ...c, telegram: { ...c.telegram, ...patch } } });
+    },
+    onPrompt: (chatId, text) => handleTelegramPrompt(chatId, text),
+    onState: emitConnectors,
+    log: (m) => console.error(`[telegram] ${m}`),
+  });
+
+
   // ---- SSE (global bus) ------------------------------------------------------
   app.get("/api/events", (req, reply) => {
     reply.raw.writeHead(200, SSE_HEADERS);
@@ -130,6 +239,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     db.setActiveModel(def.id);
     emitEvent({ type: "engine:status", status: "ready", modelId: def.id });
     emitProviders();
+    emitConnectors();
     return { ok: true, active: def.id };
   });
 
@@ -137,6 +247,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     await engine.unload();
     db.setActiveModel(null);
     emitProviders();
+    emitConnectors();
     return { ok: true };
   });
 
@@ -148,6 +259,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     if (id !== "local" && id !== "openrouter") return reply.code(400).send({ error: "id must be local or openrouter" });
     const list = providers.setActive(id);
     emitProviders();
+    emitConnectors(); // Local Mac lock state follows the active brain
     return { ok: true, active: id, providers: list };
   });
 
@@ -242,6 +354,71 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     openPath(workspace.dir);
     return { ok: true, dir: workspace.dir };
   });
+
+  // ---- Connectors -------------------------------------------------------------------
+  app.get("/api/connectors", async () => connectorState());
+
+  app.post<{
+    Body: { action?: string; botToken?: string; allowedChatId?: number | null };
+  }>("/api/connectors/telegram", async (req, reply) => {
+    const b = req.body ?? {};
+    const t = config.get().connectors.telegram;
+    if (b.action === "disconnect") {
+      telegram.stop();
+      config.update({ connectors: { ...config.get().connectors, telegram: { ...t, enabled: false } } });
+      emitConnectors();
+      return { ok: true };
+    }
+    // connect / update settings
+    const botToken = b.botToken?.trim() ?? t.botToken;
+    if (!botToken) return reply.code(400).send({ error: "botToken is required (get one from @BotFather)" });
+    config.update({
+      connectors: {
+        ...config.get().connectors,
+        telegram: {
+          ...t,
+          enabled: true,
+          botToken,
+          ...(b.allowedChatId !== undefined ? { allowedChatId: b.allowedChatId ?? undefined } : {}),
+        },
+      },
+    });
+    void telegram.start();
+    emitConnectors();
+    return { ok: true };
+  });
+
+  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[] } }>(
+    "/api/connectors/localmac",
+    async (req, reply) => {
+      const b = req.body ?? {};
+      const m = config.get().connectors.localMac;
+      // STRICT GATE: Local Mac tools require an active local GGUF brain.
+      if (b.enabled && providers.activeId() !== "local") {
+        return reply.code(409).send({
+          error:
+            "Requires a Local Model — switch your Crew Brain to an installed local GGUF model so your Mac files never leave your computer",
+        });
+      }
+      if (b.enabled && !localBrainActive()) {
+        return reply.code(409).send({ error: "Load a local .gguf model first (Crew Brain → Local Model)" });
+      }
+      const allowedPaths = Array.isArray(b.allowedPaths)
+        ? b.allowedPaths.map((p) => path.resolve(expandHome(String(p)))).filter(Boolean)
+        : m.allowedPaths;
+      config.update({
+        connectors: {
+          ...config.get().connectors,
+          localMac: {
+            enabled: b.enabled ?? m.enabled,
+            allowedPaths: allowedPaths.length ? allowedPaths : m.allowedPaths,
+          },
+        },
+      });
+      emitConnectors();
+      return { ok: true };
+    },
+  );
 
   // ---- Tasks / agents ---------------------------------------------------------------
   app.get("/api/tasks", async () => ({ tasks: db.listTasks() }));
@@ -408,7 +585,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     });
   }
 
-  return { app, db, engine, downloader, providers, workspace, config };
+  // Auto-resume Telegram polling on startup if it was left enabled.
+  {
+    const t = config.get().connectors.telegram;
+    if (t.enabled && t.botToken) void telegram.start();
+  }
+
+  return { app, db, engine, downloader, providers, workspace, config, telegram, macTools };
 }
 
 export async function startServer(port = 4123, host = "127.0.0.1"): Promise<BuildResult & { url: string }> {

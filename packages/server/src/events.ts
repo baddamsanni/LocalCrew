@@ -11,7 +11,28 @@ export type ServerEvent =
   | { type: "chat:saved"; session: ChatSessionMetaPayload }
   | { type: "chat:deleted"; sessionId: string }
   | { type: "note:created"; note: NoteMetaPayload }
-  | { type: "provider:updated"; providers: ProviderInfoPayload[] };
+  | { type: "provider:updated"; providers: ProviderInfoPayload[] }
+  | { type: "connector:updated"; connectors: ConnectorStatePayload };
+
+export interface ConnectorStatePayload {
+  telegram: {
+    enabled: boolean;
+    running: boolean;
+    hasToken: boolean;
+    paired: boolean;
+    chatId?: number;
+    pairingCode?: string;
+  };
+  localMac: {
+    /** User's toggle intent. */
+    enabled: boolean;
+    /** Actually usable right now (enabled && local brain active). */
+    active: boolean;
+    /** Locked because a cloud brain is active. */
+    locked: boolean;
+    allowedPaths: string[];
+  };
+}
 
 export interface AgentMessagePayload {
   id: number;

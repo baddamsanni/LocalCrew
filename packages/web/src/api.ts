@@ -3,6 +3,7 @@ import type {
   AppSettings,
   ChatSession,
   ChatSessionMeta,
+  ConnectorState,
   CrewEvent,
   HardwareResponse,
   ModelCard,
@@ -63,6 +64,12 @@ export const api = {
   },
   note: (file: string) => fetch(`/api/notes/${encodeURIComponent(file)}`).then(json<{ note: Note }>),
   revealWorkspace: () => post<{ ok: boolean; dir: string }>("/api/workspace/reveal", {}),
+
+  connectors: () => fetch("/api/connectors").then(json<ConnectorState>),
+  setTelegram: (body: { action?: "connect" | "disconnect"; botToken?: string; allowedChatId?: number | null }) =>
+    post<{ ok: boolean }>("/api/connectors/telegram", body),
+  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[] }) =>
+    post<{ ok: boolean }>("/api/connectors/localmac", body),
 
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),

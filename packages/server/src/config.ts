@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { HOME_DIR } from "./paths.js";
 
@@ -35,6 +36,25 @@ export interface AppConfig {
   };
   /** Custom workspace dir; defaults to ~/.localcrew/workspace. */
   workspaceDir?: string;
+  /** Sidebar connectors. */
+  connectors: {
+    telegram: {
+      enabled: boolean;
+      botToken: string;
+      /** Paired Telegram chat — set after the /start + code handshake. */
+      allowedChatId?: number;
+      /** Resume offset for getUpdates polling. */
+      lastUpdateId?: number;
+      /** telegram chatId → localcrew session id. */
+      sessions?: Record<string, string>;
+    };
+    localMac: {
+      /** User intent — tools are also gated on the local brain at call time. */
+      enabled: boolean;
+      /** Sandboxed directories the local agent may touch. */
+      allowedPaths: string[];
+    };
+  };
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -45,6 +65,18 @@ export const DEFAULT_CONFIG: AppConfig = {
     model: "google/gemma-3-27b-it",
     baseUrl: "https://openrouter.ai/api/v1",
     models: ["google/gemma-3-27b-it"],
+  },
+  connectors: {
+    telegram: { enabled: false, botToken: "" },
+    localMac: {
+      enabled: false,
+      allowedPaths: [
+        path.join(os.homedir(), "Desktop"),
+        path.join(os.homedir(), "Documents"),
+        path.join(os.homedir(), "Downloads"),
+        path.join(HOME_DIR, "workspace"),
+      ],
+    },
   },
 };
 
@@ -66,7 +98,14 @@ export class ConfigStore {
         openrouter.models = openrouter.model ? [openrouter.model] : [...DEFAULT_CONFIG.openrouter.models];
       }
       if (!(openrouter.service in CLOUD_SERVICES)) openrouter.service = "openrouter";
-      return { ...DEFAULT_CONFIG, ...raw, openrouter };
+      const connectors = {
+        telegram: { ...DEFAULT_CONFIG.connectors.telegram, ...raw.connectors?.telegram },
+        localMac: { ...DEFAULT_CONFIG.connectors.localMac, ...raw.connectors?.localMac },
+      };
+      if (!Array.isArray(connectors.localMac.allowedPaths) || connectors.localMac.allowedPaths.length === 0) {
+        connectors.localMac.allowedPaths = [...DEFAULT_CONFIG.connectors.localMac.allowedPaths];
+      }
+      return { ...DEFAULT_CONFIG, ...raw, openrouter, connectors };
     } catch {
       return structuredClone(DEFAULT_CONFIG);
     }
@@ -82,6 +121,10 @@ export class ConfigStore {
       ...this.config,
       ...patch,
       openrouter: { ...this.config.openrouter, ...patch.openrouter },
+      connectors: {
+        telegram: { ...this.config.connectors.telegram, ...patch.connectors?.telegram },
+        localMac: { ...this.config.connectors.localMac, ...patch.connectors?.localMac },
+      },
     };
     fs.mkdirSync(path.dirname(this.path), { recursive: true });
     fs.writeFileSync(this.path, JSON.stringify(this.config, null, 2));

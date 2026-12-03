@@ -8,6 +8,7 @@ import type {
   AppSettings,
   ChatAgent,
   ChatSessionMeta,
+  ConnectorState,
   DownloadProgress,
   EngineStatus,
   FeedItem,
@@ -41,6 +42,8 @@ export function App() {
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
   const [engineStatus, setEngineStatus] = useState<EngineStatus>("idle");
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
+  const [connectors, setConnectors] = useState<ConnectorState | null>(null);
+  const [connectorsRefreshKey, setConnectorsRefreshKey] = useState(0);
   const [entered, setEntered] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("qa");
@@ -120,6 +123,7 @@ export function App() {
       api.chats().then((r) => setSessions(r.sessions)),
       api.tasks().then((r) => setTasks(r.tasks)),
       api.settings().then(setSettings),
+      api.connectors().then(setConnectors).catch(() => undefined),
     ])
       .then(() => setEntered((e) => e ?? false))
       .catch((e) => setLoadError(String(e)));
@@ -192,6 +196,10 @@ export function App() {
           break;
         case "provider:updated":
           setProviders(evt.providers);
+          break;
+        case "connector:updated":
+          setConnectors(evt.connectors);
+          setConnectorsRefreshKey((k) => k + 1);
           break;
       }
     });
@@ -376,6 +384,8 @@ export function App() {
         progress={progress}
         engineStatus={engineStatus}
         notesRefreshKey={notesRefreshKey}
+        connectorsActive={Boolean(connectors?.telegram.enabled || connectors?.localMac.active)}
+        connectorsRefreshKey={connectorsRefreshKey}
         mode={mode}
         paneOpen={paneOpen}
         subagents={subagents}
