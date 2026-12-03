@@ -13,10 +13,9 @@ import type {
   Task,
 } from "../types";
 import { ChatFeed } from "./ChatFeed";
-import { ModelSwitcher } from "./ModelSwitcher";
+import { CrewBrain, type CloudCfg } from "./CrewBrain";
 import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
-import { ProviderSwitcher } from "./ProviderSwitcher";
 import { Rail, type NavView } from "./Rail";
 import { SubagentPanel } from "./SubagentPanel";
 
@@ -38,6 +37,7 @@ export interface WorkspaceProps {
   mode: Mode;
   paneOpen: boolean;
   subagents: SubagentState[];
+  cloud: CloudCfg;
   onModeChange: (m: Mode) => void;
   onTogglePane: () => void;
   onNav: (v: NavView) => void;
@@ -47,6 +47,7 @@ export interface WorkspaceProps {
   onToggleRail: () => void;
   onToggleDark: () => void;
   onSelectProvider: (id: ProviderId) => void;
+  onSaveCloud: (patch: { openrouterService?: string; openrouterModel?: string; openrouterModelAdd?: string }) => void;
   onSwitchModel: (id: string) => void;
   onDownloadModel: (id: string) => void;
   onUnloadModel: () => void;
@@ -101,21 +102,19 @@ export function Workspace(props: WorkspaceProps) {
           </button>
 
           {props.view === "chat" ? (
-            <div className="flex items-center gap-2">
-              <ProviderSwitcher
-                providers={props.providers}
-                onSelect={props.onSelectProvider}
-                onOpenSettings={props.onOpenSettings}
-              />
-              <ModelSwitcher
-                cards={props.hw.cards}
-                progress={props.progress}
-                engineStatus={props.engineStatus}
-                onSwitch={props.onSwitchModel}
-                onDownload={props.onDownloadModel}
-                onUnload={props.onUnloadModel}
-              />
-            </div>
+            <CrewBrain
+              providers={props.providers}
+              cloud={props.cloud}
+              cards={props.hw.cards}
+              progress={props.progress}
+              engineStatus={props.engineStatus}
+              onSelectProvider={props.onSelectProvider}
+              onSwitchModel={props.onSwitchModel}
+              onDownloadModel={props.onDownloadModel}
+              onUnloadModel={props.onUnloadModel}
+              onSaveCloud={props.onSaveCloud}
+              onOpenSettings={props.onOpenSettings}
+            />
           ) : (
             <span className="text-sm font-medium">Agent notes</span>
           )}

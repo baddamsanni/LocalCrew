@@ -1,0 +1,268 @@
+import { Brain, Check, ChevronDown, Cloud, Cpu, Download, Plus, Settings } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { formatGb, formatSpeed } from "../api";
+import {
+  CLOUD_SERVICES,
+  type CloudService,
+  type DownloadProgress,
+  type EngineStatus,
+  type ModelCard,
+  type ProviderId,
+  type ProviderInfo,
+} from "../types";
+
+export interface CloudCfg {
+  service: CloudService;
+  model: string;
+  models: string[];
+  hasKey: boolean;
+}
+
+interface Props {
+  providers: ProviderInfo[];
+  cloud: CloudCfg;
+  cards: ModelCard[];
+  progress: Record<string, DownloadProgress>;
+  engineStatus: EngineStatus;
+  onSelectProvider: (id: ProviderId) => void;
+  onSwitchModel: (modelId: string) => void;
+  onDownloadModel: (modelId: string) => void;
+  onUnloadModel: () => void;
+  onSaveCloud: (patch: {
+    openrouterService?: string;
+    openrouterModel?: string;
+    openrouterModelAdd?: string;
+  }) => void;
+  onOpenSettings: () => void;
+}
+
+/**
+ * Unified CREW BRAIN selector — one top-bar dropdown with a segmented
+ * Local Model / Cloud API toggle, saved cloud models, and inline `+` add.
+ */
+export function CrewBrain(props: Props) {
+  const [open, setOpen] = useState(false);
+  const active = props.providers.find((p) => p.active);
+  const [seg, setSeg] = useState<"local" | "cloud">(active?.id === "local" ? "local" : "cloud");
+  const [adding, setAdding] = useState(false);
+  const [newModel, setNewModel] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  const busy = props.engineStatus === "loading" || props.engineStatus === "preparing";
+
+  useEffect(() => {
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
+
+  useEffect(() => {
+    setSeg(active?.id === "local" ? "local" : "cloud");
+  }, [active?.id]);
+
+  const pickCloudModel = (m: string) => {
+    props.onSaveCloud({ openrouterModel: m });
+    props.onSelectProvider("openrouter");
+  };
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm shadow-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+        title="Choose which brain the crew uses"
+      >
+        <Brain size={15} className="text-indigo-500" />
+        <span className="max-w-56 truncate">{busy ? "Loading model…" : active ? active.modelName : "CREW BRAIN"}</span>
+        <span className={`h-2 w-2 rounded-full ${active?.ready ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"}`} />
+        <ChevronDown size={14} className="text-zinc-400" />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 z-30 mt-2 w-80 rounded-xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+          <p className="px-3 pb-1.5 pt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Crew brain
+          </p>
+
+          {/* Segmented Local / Cloud toggle */}
+          <div className="mx-1 mb-1 flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800/80">
+            {(
+              [
+                { id: "local" as const, label: "Local Model", Icon: Cpu },
+                { id: "cloud" as const, label: "Cloud API", Icon: Cloud },
+              ]
+            ).map((s) => (
+              <button
+                key={s.id}
+                onClick={() => setSeg(s.id)}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                  seg === s.id
+                    ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100"
+                    : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                }`}
+              >
+                <s.Icon size={13} /> {s.label}
+              </button>
+            ))}
+          </div>
+
+          {seg === "local" ? (
+            <>
+              {props.cards.map((card) => {
+                const dl = props.progress[card.id];
+                const loaded = card.active;
+                return (
+                  <div
+                    key={card.id}
+                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium">{card.name}</span>
+                        <span className="text-xs text-zinc-400">{card.quantization}</span>
+                        {loaded && active?.id === "local" && <Check size={13} className="text-emerald-500" />}
+                      </div>
+                      {dl ? (
+                        <div className="mt-1">
+                          <div className="h-1.5 w-40 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                            <div className="h-full bg-indigo-500" style={{ width: `${dl.percent}%` }} />
+                          </div>
+                          <span className="text-xs text-zinc-500">
+                            {dl.percent.toFixed(0)}% · {formatSpeed(dl.bytesPerSecond)}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-zinc-500">
+                          {card.downloaded ? "downloaded" : `${formatGb(card.sizeBytes)} download`}
+                          {!card.allowed && " · not for this machine"}
+                        </span>
+                      )}
+                    </div>
+                    {card.downloaded ? (
+                      <button
+                        onClick={() => {
+                          if (!loaded) props.onSwitchModel(card.id);
+                          props.onSelectProvider("local");
+                        }}
+                        disabled={busy || (loaded && active?.id === "local")}
+                        className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {loaded ? (active?.id === "local" ? "In use" : "Use") : "Load"}
+                      </button>
+                    ) : (
+                      card.allowed &&
+                      !dl && (
+                        <button
+                          onClick={() => props.onDownloadModel(card.id)}
+                          className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                        >
+                          <Download size={12} /> Get
+                        </button>
+                      )
+                    )}
+                  </div>
+                );
+              })}
+              {props.cards.some((c) => c.downloaded) && (
+                <button
+                  onClick={props.onUnloadModel}
+                  className="mt-1 w-full rounded-lg px-3 py-2 text-left text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                >
+                  Unload model (free memory)
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Cloud service picker */}
+              <div className="px-1 pb-1">
+                <select
+                  value={props.cloud.service}
+                  onChange={(e) => props.onSaveCloud({ openrouterService: e.target.value })}
+                  className="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+                >
+                  {(Object.keys(CLOUD_SERVICES) as CloudService[]).map((s) => (
+                    <option key={s} value={s}>
+                      {CLOUD_SERVICES[s].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Saved models + inline add */}
+              <div className="flex items-center justify-between px-3 py-1">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">Models</span>
+                <button
+                  onClick={() => setAdding((a) => !a)}
+                  className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                  title="Add a model id"
+                >
+                  <Plus size={14} />
+                </button>
+              </div>
+              {adding && (
+                <form
+                  className="mx-1 mb-1 flex gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const m = newModel.trim();
+                    if (!m) return;
+                    props.onSaveCloud({ openrouterModelAdd: m });
+                    props.onSelectProvider("openrouter");
+                    setNewModel("");
+                    setAdding(false);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={newModel}
+                    onChange={(e) => setNewModel(e.target.value)}
+                    placeholder="provider/model-id"
+                    className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newModel.trim()}
+                    className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </form>
+              )}
+              {props.cloud.models.map((m) => (
+                <button
+                  key={m}
+                  onClick={() => pickCloudModel(m)}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60 ${
+                    m === props.cloud.model && active?.id === "openrouter" ? "bg-indigo-50 dark:bg-indigo-500/10" : ""
+                  }`}
+                >
+                  <span className="truncate">{m}</span>
+                  {m === props.cloud.model && active?.id === "openrouter" && (
+                    <Check size={14} className="shrink-0 text-indigo-500" />
+                  )}
+                </button>
+              ))}
+              {!props.cloud.hasKey && (
+                <p className="px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400">
+                  Add an API key in Settings to use cloud models.
+                </p>
+              )}
+            </>
+          )}
+
+          <button
+            onClick={() => {
+              setOpen(false);
+              props.onOpenSettings();
+            }}
+            className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+          >
+            <Settings size={13} /> API key &amp; workspace settings…
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

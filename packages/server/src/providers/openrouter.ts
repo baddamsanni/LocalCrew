@@ -1,3 +1,4 @@
+import { CLOUD_SERVICES, type CloudService } from "../config.js";
 import type { ChatMessage } from "../engine.js";
 import type { LLMProvider, TurnOptions } from "./types.js";
 
@@ -5,14 +6,18 @@ interface OpenRouterConfig {
   apiKey: string;
   model: string;
   baseUrl: string;
+  service?: CloudService;
 }
 
-/** Provider for OpenRouter (or any OpenAI-compatible chat-completions endpoint). */
+/** Provider for OpenRouter or any OpenAI-compatible chat-completions endpoint. */
 export class OpenRouterProvider implements LLMProvider {
   readonly id = "openrouter" as const;
-  readonly label = "OpenRouter";
 
   constructor(private cfg: OpenRouterConfig) {}
+
+  get label(): string {
+    return CLOUD_SERVICES[this.cfg.service ?? "openrouter"]?.label ?? "OpenRouter";
+  }
 
   get modelName(): string {
     return this.cfg.model;

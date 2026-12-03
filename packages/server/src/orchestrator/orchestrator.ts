@@ -30,6 +30,7 @@ export interface Subtask {
 }
 
 export interface PlanOutput {
+  intent?: "chat" | "build";
   needsClarification: boolean;
   question?: string;
   title: string;
@@ -48,6 +49,8 @@ export interface RunResult {
   outcome: "completed" | "clarify" | "error";
   title: string;
   tags: string[];
+  /** True when the run was just conversation — no task/note should be saved. */
+  conversational?: boolean;
   /** Sub-agent artifacts produced in builder mode. */
   artifacts: SubagentArtifact[];
   brief?: string;
@@ -75,6 +78,7 @@ export interface RunChatOptions {
 const PLAN_SCHEMA = {
   type: "object",
   properties: {
+    intent: { type: "string", enum: ["chat", "build"] },
     needsClarification: { type: "boolean" },
     question: { type: "string" },
     title: { type: "string" },
@@ -97,6 +101,27 @@ const PLAN_SCHEMA = {
 
 const MAX_TOKENS = { plan: 512, sub: 2048, qa: 1024 };
 
+const GREETING_RE =
+  /^(hi+|hello|hey+|yo|sup|hiya|howdy|hola|good\s+(morning|afternoon|evening|day)|thanks|thank\s*you|thx|ok|okay|cool|nice|lol|bye|goodbye)[\s!?.…~]*$/i;
+const CAPABILITY_RE =
+  /^(can|could|do|does|are|is|will|would)\s+(you|u|it|this|localcrew|the\s+(app|tool|model|crew|agents?))\b/i;
+const META_Q_RE = /^(what|who|how)\s+(can|could|do|does|are)\s+(you|u|the\s+app|localcrew|this)\b/i;
+const BUILD_VERB_RE = /\b(build|create|write|draft|make|generate|design|plan|code|implement|develop|compose|produce|summari[sz]e|analyze|outline)\b/i;
+
+/**
+ * Lightweight intent check: greetings, casual chat, capability/yes-no and
+ * "what can you do" questions should get a direct conversational answer in
+ * every mode — never the 3-sub-agent pipeline or a workspace note.
+ */
+export function isConversational(prompt: string): boolean {
+  const p = prompt.trim().replace(/\s+/g, " ");
+  if (GREETING_RE.test(p)) return true;
+  if ((CAPABILITY_RE.test(p) || META_Q_RE.test(p)) && !BUILD_VERB_RE.test(p)) return true;
+  // Very short non-imperative messages ("what's up", "hmm interesting").
+  if (p.length <= 30 && p.split(" ").length <= 4 && !BUILD_VERB_RE.test(p) && /[?]/.test(p)) return true;
+  return false;
+}
+
 /** Extract and parse the first JSON object in model output. */
 function parsePlan(text: string): PlanOutput | null {
   const start = text.indexOf("{");
@@ -113,6 +138,7 @@ function parsePlan(text: string): PlanOutput | null {
           }))
       : [];
     return {
+      intent: raw.intent === "chat" || raw.intent === "build" ? raw.intent : undefined,
       needsClarification: Boolean(raw.needsClarification),
       question: typeof raw.question === "string" ? raw.question : undefined,
       title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Untitled task",
@@ -196,17 +222,42 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     title: string,
     messages: ChatMessage[],
   ): Promise<string> => {
-    const out = await provider.generateTurn({
+    let acc = "";
+    const text = await provider.generateTurn({
       systemPrompt: SUBAGENT_PROMPTS[subagent].system,
       messages,
       maxTokens: MAX_TOKENS.sub,
-      onToken: (t) => emit({ type: "subagent_chunk", runId, subagent, text: t }),
+      onToken: (t) => {
+        acc += t;
+        emit({ type: "subagent_chunk", runId, subagent, text: t });
+      },
     });
+    const out = acc || text;
+    // Never silently mark an empty sub-agent response as Done — surface it.
+    if (!out.trim()) {
+      const label = SUBAGENT_PROMPTS[subagent].label;
+      throw new Error(`${label} returned an empty response — the model produced no output for its assignment`);
+    }
     emit({ type: "subagent_done", runId, subagent });
     const artifact: SubagentArtifact = { name: subagent, title, output: out, ts: new Date().toISOString() };
     artifacts.push(artifact);
     opts.recordArtifact?.(artifact);
     return out;
+  };
+
+  /** Conversational fallback used when a non-qa mode gets casual chat. */
+  const conversationalAnswer = async (): Promise<RunResult> => {
+    result.final = await visibleTurn(
+      "assistant",
+      QA_SYSTEM,
+      historyTail(10).concat({ role: "user", content: opts.prompt }),
+      MAX_TOKENS.qa,
+    );
+    result.title = opts.prompt.slice(0, 60);
+    result.conversational = true;
+    result.outcome = "completed";
+    emit({ type: "run:done", runId, sessionId, outcome: "completed" });
+    return result;
   };
 
   const historyTail = (n: number) => opts.history.slice(-n);
@@ -223,6 +274,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
     // ---- Agent -----------------------------------------------------------------
     if (mode === "agent") {
+      if (isConversational(opts.prompt)) return conversationalAnswer();
       result.title = opts.prompt.slice(0, 60);
       result.final = await visibleTurn("assistant", AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.sub);
       result.deliverable = result.final;
@@ -232,6 +284,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     }
 
     // ---- Builder -----------------------------------------------------------------
+    // Intent check: greetings / questions get a direct answer, not the crew.
+    if (isConversational(opts.prompt)) return conversationalAnswer();
+
     emit({ type: "run:status", runId, label: "Builder is breaking down the task…" });
     emit({ type: "agent:status", runId, agent: "builder", status: "thinking" });
 
@@ -244,6 +299,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     emit({ type: "agent:status", runId, agent: "builder", status: "done" });
 
     const plan = parsePlan(planText) ?? fallbackPlan(opts.prompt);
+
+    // Model-level intent check (backstops the heuristic for non-obvious cases).
+    if (plan.intent === "chat" && !plan.needsClarification) return conversationalAnswer();
+
     result.title = plan.title;
     result.tags = plan.tags.length ? plan.tags : ["crew-run"];
 

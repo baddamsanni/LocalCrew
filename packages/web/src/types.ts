@@ -119,6 +119,17 @@ export interface Note extends NoteMeta {
 
 export type ProviderId = "local" | "openrouter";
 
+/** Hosted OpenAI-compatible services selectable in the CREW BRAIN dropdown. */
+export type CloudService = "openrouter" | "fireworks" | "openai" | "vertex" | "custom";
+
+export const CLOUD_SERVICES: Record<CloudService, { label: string; baseUrl: string }> = {
+  openrouter: { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  fireworks: { label: "Fireworks AI", baseUrl: "https://api.fireworks.ai/inference/v1" },
+  openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  vertex: { label: "Google Vertex / Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  custom: { label: "Custom", baseUrl: "" },
+};
+
 export interface ProviderInfo {
   id: ProviderId;
   label: string;
@@ -134,8 +145,10 @@ export interface AppSettings {
   openrouter: {
     hasKey: boolean;
     keyPreview: string;
+    service: CloudService;
     model: string;
     baseUrl: string;
+    models: string[];
   };
 }
 

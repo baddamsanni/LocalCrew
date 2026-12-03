@@ -145,3 +145,60 @@ describe("runChat — builder mode", () => {
     expect(events.at(-1)).toMatchObject({ type: "run:done", outcome: "error" });
   });
 });
+
+describe("runChat — intent guardrails", () => {
+  it.each(["hi", "hello!", "can you edit a pdf file?", "what can you do?"])(
+    "answers '%s' conversationally in builder mode — no sub-agents, no note",
+    async (prompt) => {
+      const { events, messages, artifacts, run } = harness(new FakeProvider(GOOD_PLAN), "builder");
+      const result = await run(prompt);
+
+      expect(result.outcome).toBe("completed");
+      expect(result.conversational).toBe(true);
+      expect(result.final).toContain("QA:");
+      expect(messages.map((m) => m.agent)).toEqual(["assistant"]);
+      expect(artifacts).toHaveLength(0);
+      expect(events.some((e) => e.type.startsWith("subagent"))).toBe(false);
+    },
+  );
+
+  it("treats capability questions as conversational in agent mode too", async () => {
+    const { artifacts, run } = harness(new FakeProvider(GOOD_PLAN), "agent");
+    const result = await run("can you edit a pdf file?");
+    expect(result.conversational).toBe(true);
+    expect(result.final).toContain("QA:");
+    expect(artifacts).toHaveLength(0);
+  });
+
+  it("honors the model's own chat intent in the plan JSON", async () => {
+    const chatPlan = JSON.stringify({ intent: "chat", needsClarification: false, title: "", tags: [], subtasks: [] });
+    const { artifacts, run } = harness(new FakeProvider(chatPlan), "builder");
+    const result = await run("tell me something interesting");
+    expect(result.conversational).toBe(true);
+    expect(artifacts).toHaveLength(0);
+  });
+
+  it("does not flag imperative build prompts as conversational", async () => {
+    const { artifacts, run } = harness(new FakeProvider(GOOD_PLAN), "builder");
+    const result = await run("create a launch checklist for a coffee subscription");
+    expect(result.conversational).toBeUndefined();
+    expect(artifacts.map((a) => a.name)).toEqual(["architect", "executor", "reviewer"]);
+  });
+});
+
+describe("runChat — empty sub-agent output", () => {
+  it("surfaces an error instead of marking an empty response Done", async () => {
+    class EmptyExecutor extends FakeProvider {
+      async generateTurn(opts: Parameters<FakeProvider["generateTurn"]>[0]): Promise<string> {
+        if (opts.systemPrompt.includes("Executor/Maker")) return "  ";
+        return super.generateTurn(opts);
+      }
+    }
+    const { events, run } = harness(new EmptyExecutor(GOOD_PLAN));
+    const result = await run();
+    expect(result.outcome).toBe("error");
+    expect(result.error).toContain("Executor");
+    // Executor never gets a done event.
+    expect(events.some((e) => e.type === "subagent_done" && (e as { subagent: string }).subagent === "executor")).toBe(false);
+  });
+});

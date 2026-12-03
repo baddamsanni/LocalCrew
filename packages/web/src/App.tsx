@@ -43,7 +43,7 @@ export function App() {
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
   const [entered, setEntered] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mode, setMode] = useState<Mode>("agent");
+  const [mode, setMode] = useState<Mode>("qa");
   const [paneOpen, setPaneOpen] = useState(false);
   const [subagents, setSubagents] = useState<SubagentState[]>([]);
   const [dark, setDark] = useState(
@@ -197,7 +197,7 @@ export function App() {
   const selectSession = useCallback(async (id: string) => {
     const { session } = await api.chat(id);
     setActiveSessionId(id);
-    setMode(session.mode ?? "agent");
+    setMode(session.mode ?? "qa");
     setView("chat");
     setRunStatus(null);
     setFeed(
@@ -285,6 +285,16 @@ export function App() {
     void api.setProvider(id).then((r) => setProviders(r.providers));
   }, []);
 
+  const saveCloud = useCallback(
+    (patch: { openrouterService?: string; openrouterModel?: string; openrouterModelAdd?: string }) => {
+      void api.saveSettings(patch).then(() => {
+        void api.settings().then(setSettings);
+        void refreshProviders();
+      });
+    },
+    [refreshProviders],
+  );
+
   // ---- Render ---------------------------------------------------------------
   if (loadError) {
     return (
@@ -338,6 +348,12 @@ export function App() {
         mode={mode}
         paneOpen={paneOpen}
         subagents={subagents}
+        cloud={{
+          service: settings.openrouter.service,
+          model: settings.openrouter.model,
+          models: settings.openrouter.models,
+          hasKey: settings.openrouter.hasKey,
+        }}
         onModeChange={setMode}
         onTogglePane={() => setPaneOpen((o) => !o)}
         onNav={setView}
@@ -347,6 +363,7 @@ export function App() {
         onToggleRail={() => setRailCollapsed((c) => !c)}
         onToggleDark={() => setDark((d) => !d)}
         onSelectProvider={selectProvider}
+        onSaveCloud={saveCloud}
         onSwitchModel={(id) => void api.switchModel(id)}
         onDownloadModel={(id) => void api.downloadModel(id)}
         onUnloadModel={() => void api.unloadModel()}

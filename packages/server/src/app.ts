@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fs from "node:fs";
-import { ConfigStore, type ProviderId } from "./config.js";
+import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ProviderId } from "./config.js";
 import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
 import { Engine } from "./engine.js";
@@ -160,21 +160,48 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       openrouter: {
         hasKey: cfg.openrouter.apiKey.trim().length > 0,
         keyPreview: cfg.openrouter.apiKey ? `…${cfg.openrouter.apiKey.slice(-4)}` : "",
+        service: cfg.openrouter.service,
         model: cfg.openrouter.model,
         baseUrl: cfg.openrouter.baseUrl,
+        models: cfg.openrouter.models,
       },
     };
   });
 
   app.post<{
-    Body: { openrouterApiKey?: string; openrouterModel?: string; openrouterBaseUrl?: string; workspaceDir?: string };
+    Body: {
+      openrouterApiKey?: string;
+      openrouterModel?: string;
+      openrouterModelAdd?: string;
+      openrouterBaseUrl?: string;
+      openrouterService?: string;
+      openrouterModels?: string[];
+      workspaceDir?: string;
+    };
   }>("/api/settings", async (req) => {
     const b = req.body ?? {};
-    if (b.openrouterApiKey !== undefined || b.openrouterModel !== undefined || b.openrouterBaseUrl !== undefined) {
+    if (
+      b.openrouterApiKey !== undefined ||
+      b.openrouterModel !== undefined ||
+      b.openrouterModelAdd !== undefined ||
+      b.openrouterBaseUrl !== undefined ||
+      b.openrouterService !== undefined ||
+      b.openrouterModels !== undefined
+    ) {
       providers.configureOpenRouter({
         ...(b.openrouterApiKey !== undefined ? { apiKey: b.openrouterApiKey.trim() } : {}),
-        ...(b.openrouterModel !== undefined ? { model: b.openrouterModel.trim() || "google/gemma-3-27b-it" } : {}),
+        ...(b.openrouterService !== undefined && b.openrouterService in CLOUD_SERVICES
+          ? { service: b.openrouterService as AppConfig["openrouter"]["service"] }
+          : {}),
+        ...(b.openrouterModelAdd?.trim()
+          ? { model: b.openrouterModelAdd.trim() } // saved via configureOpenRouter's models sync
+          : b.openrouterModel !== undefined
+            ? { model: b.openrouterModel.trim() || "google/gemma-3-27b-it" }
+            : {}),
         ...(b.openrouterBaseUrl !== undefined ? { baseUrl: b.openrouterBaseUrl.trim() } : {}),
+        ...(Array.isArray(b.openrouterModels)
+          ? { models: b.openrouterModels.map((m) => String(m).trim()).filter(Boolean) }
+          : {}),
       });
       emitProviders();
     }
@@ -244,7 +271,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
    */
   app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string } }>("/api/chat/stream", async (req, reply) => {
     const prompt = req.body?.prompt?.trim();
-    const mode: Mode = req.body?.mode === "qa" || req.body?.mode === "agent" || req.body?.mode === "builder" ? req.body.mode : "agent";
+    const mode: Mode = req.body?.mode === "qa" || req.body?.mode === "agent" || req.body?.mode === "builder" ? req.body.mode : "qa";
     if (!prompt) {
       reply.code(400);
       return reply.send({ error: "prompt is required" });
@@ -316,8 +343,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         },
       });
 
-      // Auto-save notes for Agent + Builder deliverables (not Q&A).
-      if (result.outcome === "completed" && mode !== "qa") {
+      // Auto-save notes only for real Agent/Builder deliverables — never for
+      // Q&A or conversational replies (greetings, capability questions).
+      if (result.outcome === "completed" && mode !== "qa" && !result.conversational) {
         const note = workspace.saveNote({
           title: result.title,
           sessionId: session.id,

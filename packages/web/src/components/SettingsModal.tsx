@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import type { AppSettings } from "../types";
+import { CLOUD_SERVICES, type AppSettings, type CloudService } from "../types";
 
 interface Props {
   settings: AppSettings;
@@ -10,6 +10,7 @@ interface Props {
 
 export function SettingsModal({ settings, onClose, onSaved }: Props) {
   const [apiKey, setApiKey] = useState("");
+  const [service, setService] = useState<CloudService>(settings.openrouter.service);
   const [model, setModel] = useState(settings.openrouter.model);
   const [baseUrl, setBaseUrl] = useState(settings.openrouter.baseUrl);
   const [workspaceDir, setWorkspaceDir] = useState(settings.workspaceDir);
@@ -22,6 +23,7 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
     try {
       await api.saveSettings({
         ...(apiKey ? { openrouterApiKey: apiKey } : {}),
+        openrouterService: service,
         openrouterModel: model,
         openrouterBaseUrl: baseUrl,
         ...(workspaceDir !== settings.workspaceDir ? { workspaceDir } : {}),
@@ -44,7 +46,23 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
         <h2 className="text-lg font-semibold">Settings</h2>
 
         <section className="mt-5">
-          <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">External API (OpenRouter)</h3>
+          <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">Cloud API</h3>
+          <label className="mt-3 block text-sm text-zinc-400">Service</label>
+          <select
+            value={service}
+            onChange={(e) => {
+              const s = e.target.value as CloudService;
+              setService(s);
+              if (s !== "custom" && CLOUD_SERVICES[s].baseUrl) setBaseUrl(CLOUD_SERVICES[s].baseUrl);
+            }}
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          >
+            {(Object.keys(CLOUD_SERVICES) as CloudService[]).map((s) => (
+              <option key={s} value={s}>
+                {CLOUD_SERVICES[s].label}
+              </option>
+            ))}
+          </select>
           <label className="mt-3 block text-sm text-zinc-400">
             API key {settings.openrouter.hasKey && <span className="text-zinc-500">(saved {settings.openrouter.keyPreview})</span>}
           </label>

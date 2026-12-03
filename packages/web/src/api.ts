@@ -44,7 +44,10 @@ export const api = {
   saveSettings: (body: {
     openrouterApiKey?: string;
     openrouterModel?: string;
+    openrouterModelAdd?: string;
     openrouterBaseUrl?: string;
+    openrouterService?: string;
+    openrouterModels?: string[];
     workspaceDir?: string;
   }) => post<{ ok: boolean }>("/api/settings", body),
 

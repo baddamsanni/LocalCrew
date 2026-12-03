@@ -1,4 +1,4 @@
-import type { AppConfig, ConfigStore, ProviderId } from "../config.js";
+import { CLOUD_SERVICES, type AppConfig, type ConfigStore, type ProviderId } from "../config.js";
 import type { Engine } from "../engine.js";
 import { LocalEngineProvider } from "./local.js";
 import { OpenRouterProvider } from "./openrouter.js";
@@ -51,7 +51,16 @@ export class ProviderManager {
   }
 
   configureOpenRouter(patch: Partial<AppConfig["openrouter"]>): void {
-    this.config.update({ openrouter: { ...this.cfg().openrouter, ...patch } });
+    const prev = this.cfg().openrouter;
+    const next = { ...prev, ...patch };
+    // A service change picks up that service's default base URL unless the
+    // caller (or the "custom" service) supplies one explicitly.
+    if (patch.service && patch.service !== prev.service && patch.baseUrl === undefined) {
+      next.baseUrl = CLOUD_SERVICES[patch.service].baseUrl || prev.baseUrl;
+    }
+    // Keep the saved-model list in sync with the active model.
+    if (next.model && !next.models.includes(next.model)) next.models = [...next.models, next.model];
+    this.config.update({ openrouter: next });
     this.syncOpenRouter();
   }
 
