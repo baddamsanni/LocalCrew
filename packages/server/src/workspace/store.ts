@@ -12,9 +12,17 @@ export interface SessionMessage {
   ts: string;
   /** Monotonic position in the conversation — user turn N, replies N+1. */
   seq?: number;
+  /** Provider/model that produced an assistant turn (audit trail across brain switches). */
+  modelUsed?: string;
   /** "note" renders as a saved-note chip instead of a text bubble. */
   kind?: "text" | "note";
   noteFile?: string;
+}
+
+/** Cached condensation of older turns — covers messages with seq ≤ upToSeq. */
+export interface RollingSummary {
+  text: string;
+  upToSeq: number;
 }
 
 export interface ChatSessionMeta {
@@ -31,6 +39,8 @@ export interface ChatSessionMeta {
 export interface ChatSession extends ChatSessionMeta {
   messages: SessionMessage[];
   artifacts?: SubagentArtifact[];
+  /** Cached rolling summary of compacted older turns. */
+  rollingSummary?: RollingSummary;
 }
 
 export interface NoteInput {
@@ -207,6 +217,14 @@ export class WorkspaceStore {
     session.mode = mode;
     this.writeSession(session);
     this.writeIndex(this.readIndex().map((s) => (s.id === sessionId ? { ...s, mode } : s)));
+  }
+
+  /** Cache the rolling summary covering messages up to seq `s.upToSeq`. */
+  setRollingSummary(sessionId: string, s: RollingSummary): void {
+    const session = this.getSession(sessionId);
+    if (!session) return;
+    session.rollingSummary = s;
+    this.writeSession(session);
   }
 
   /** Persist a finished sub-agent artifact (builder mode). */

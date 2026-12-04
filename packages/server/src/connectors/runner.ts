@@ -6,6 +6,8 @@ import { LocalMacTools, parseToolCalls, stripToolMarkers } from "./localMac.js";
 export interface ConnectorTurnOptions {
   provider: LLMProvider;
   history: ChatMessage[];
+  /** Rolling summary of compacted older turns — merged into the system prompt. */
+  contextNote?: string;
   prompt: string;
   /** When set, the agent may emit <<tool:…>> markers to call sandboxed tools. */
   tools?: LocalMacTools;
@@ -21,7 +23,8 @@ export interface ConnectorTurnOptions {
  */
 export async function runConnectorTurn(opts: ConnectorTurnOptions): Promise<string> {
   const max = opts.maxRounds ?? 4;
-  const systemPrompt = AGENT_SYSTEM + (opts.tools ? opts.tools.describeForPrompt() : "");
+  const systemPrompt =
+    AGENT_SYSTEM + (opts.tools ? opts.tools.describeForPrompt() : "") + (opts.contextNote ? `\n\n${opts.contextNote}` : "");
   const messages: ChatMessage[] = [...opts.history, { role: "user", content: opts.prompt }];
   const replies: string[] = [];
 

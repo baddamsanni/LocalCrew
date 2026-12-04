@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fs from "node:fs";
 import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ProviderId } from "./config.js";
+import { prepareContext } from "./context.js";
 import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
 import { Engine } from "./engine.js";
@@ -157,15 +158,17 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     }
     session = workspace.appendMessage(session.id, { role: "user", content: text, ts: new Date().toISOString() })!;
 
-    const history = session.messages
-      .slice(0, -1)
-      .filter((m) => m.kind !== "note")
-      .slice(-12)
-      .map((m) => ({ role: m.role, content: m.content }));
+    const ctx = await prepareContext({
+      messages: session.messages.slice(0, -1),
+      provider,
+      cached: session.rollingSummary,
+      saveSummary: (s) => workspace.setRollingSummary(session!.id, s),
+    });
 
     const reply = await runConnectorTurn({
       provider,
-      history,
+      history: ctx.messages,
+      contextNote: ctx.contextNote,
       prompt: text,
       tools: localMacActive() ? macTools : undefined,
       recordAssistant: (content) => {
@@ -176,6 +179,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
           agent: "assistant",
           content,
           ts: new Date().toISOString(),
+          modelUsed: provider.modelName,
         });
       },
     });
@@ -488,6 +492,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         agent,
         content,
         ts: new Date().toISOString(),
+        modelUsed: provider.modelName,
       } satisfies SessionMessage);
     };
 
@@ -502,9 +507,12 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       else reply.raw.write(`data: ${JSON.stringify(evt)}\n\n`);
     };
 
-    const history = session.messages
-      .filter((m) => m.kind !== "note")
-      .map((m) => ({ role: m.role, content: m.content }));
+    const ctx = await prepareContext({
+      messages: session.messages,
+      provider,
+      cached: session.rollingSummary,
+      saveSummary: (s) => workspace.setRollingSummary(session!.id, s),
+    });
 
     try {
       const result = await runChat({
@@ -512,7 +520,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         taskId: task?.id,
         prompt,
         mode,
-        history,
+        history: ctx.messages,
+        contextNote: ctx.contextNote,
         provider,
         emit: write,
         recordMessage: say,

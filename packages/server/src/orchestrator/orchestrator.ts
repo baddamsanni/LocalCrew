@@ -65,8 +65,10 @@ export interface RunChatOptions {
   taskId?: number;
   prompt: string;
   mode: Mode;
-  /** Earlier user/assistant messages from the same session (already trimmed). */
+  /** Earlier user/assistant messages from the same session (already trimmed/compacted). */
   history: ChatMessage[];
+  /** Rolling summary of compacted older turns — merged into every system prompt. */
+  contextNote?: string;
   provider: LLMProvider;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
@@ -202,6 +204,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     return result;
   }
 
+  /** Rolling summary of compacted history — appended to every system prompt. */
+  const sys = (p: string) => (opts.contextNote ? `${p}\n\n${opts.contextNote}` : p);
+
   /** One visible main-chat turn (qa/agent) — streams tokens. */
   const visibleTurn = async (
     agent: Exclude<ChatAgent, "system">,
@@ -213,7 +218,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     let acc = "";
     let streamed = false;
     const text = await provider.generateTurn({
-      systemPrompt,
+      systemPrompt: sys(systemPrompt),
       messages,
       maxTokens,
       onToken: (t) => {
@@ -242,7 +247,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let acc = "";
       const text = await provider.generateTurn({
-        systemPrompt: SUBAGENT_PROMPTS[subagent].system,
+        systemPrompt: sys(SUBAGENT_PROMPTS[subagent].system),
         messages,
         maxTokens: MAX_TOKENS.sub,
         onToken: (t) => {
@@ -311,7 +316,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     emit({ type: "agent:status", runId, agent: "builder", status: "thinking" });
 
     const planText = await provider.generateTurn({
-      systemPrompt: BUILDER_PLAN_PROMPT,
+      systemPrompt: sys(BUILDER_PLAN_PROMPT),
       messages: historyTail(4).concat({ role: "user", content: opts.prompt }),
       jsonSchema: PLAN_SCHEMA,
       maxTokens: MAX_TOKENS.plan,
