@@ -10,6 +10,9 @@ export interface TurnOptions {
   jsonSchema?: GbnfJsonSchema;
   /** Streaming callback for raw output tokens. */
   onToken?: (text: string) => void;
+  /** Streaming callback for model reasoning deltas (e.g. OpenRouter
+   * `reasoning` fields) — routed to the Thinking drawer, never the chat. */
+  onThink?: (delta: string) => void;
   /** Soft cap on generated tokens. */
   maxTokens?: number;
   /** Sampling temperature. */

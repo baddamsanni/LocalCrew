@@ -42,6 +42,8 @@ before the abort is still flushed so downloads aren't lost.
 | `approval_required` | `approval{id, tool, summary, detail}` | mutating tool paused — see Approvals |
 | `preview` | `preview{kind, path?, backupPath?, beforeText?, afterText?, content?}` | Workbench "Preview & Diff" payload |
 | `file_ready` | `file{fileId, filename, sizeBytes, downloadUrl, diffSummary?, beforeText?, afterText?, revealPath?}` | edit produced a downloadable file card |
+| `status` | `step{stepId, title, detail?, toolName?, state, durationMs?}` | Thinking-drawer timeline row (running → done/error) |
+| `thinking` | `agent?, delta` | reasoning stream for the Thinking drawer |
 | `run:done` | `sessionId, outcome, noteFile?, error?` | turn end (outcome: completed/clarify/error) |
 
 Global-bus extras: `agent:message` (persisted message), `chat:saved`,
@@ -62,6 +64,24 @@ clocks, so later events can never overwrite earlier bubbles.
 `toolTurn` streams tokens live while withholding the last 7 chars so a
 `<<tool:…>>` marker split across chunks never leaks. Detected markers run
 through the registry, then the results are appended and the loop continues.
+
+### Thinking & Actions drawer
+
+- `thinking` deltas come from three sources: `<think>…</think>` /
+  `<|channel>thought…<channel|>` blocks scanned incrementally out of the
+  token stream, provider `onThink` callbacks (OpenRouter `reasoning` /
+  `reasoning_content` deltas), and orchestrator narration (routing, tool
+  call decisions `→ name(args)` / `← ok`, builder assignments).
+- `status` steps are derived in `app.ts`'s run-stream writer: `run:status`
+  labels (with an optional `tool` field for real tool calls) become
+  running→done steps with measured `durationMs`; `subagent_*`,
+  `approval_required`/`approval_resolved` and `file_ready` map onto the
+  same timeline. "Used X" completion labels land as instant done steps.
+- Both persist onto the assistant `SessionMessage` as `thinkingLog` +
+  `actionSteps` so past turns are inspectable; the web drawer auto-opens
+  on the first event unless the user dismissed it for that turn
+  (localStorage `localcrew-thinking-panel`), and the "See what I'm
+  thinking" pill re-opens it.
 
 ## Tool Registry (`tools/registry.ts`)
 

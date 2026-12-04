@@ -83,7 +83,7 @@ export class OpenRouterProvider implements LLMProvider {
       throw new Error(`OpenRouter HTTP ${res.status}: ${text.slice(0, 300)}`);
     }
 
-    return opts.onToken ? this.readStream(res, opts.onToken, opts.signal) : this.readOnce(res);
+    return opts.onToken ? this.readStream(res, opts.onToken, opts.signal, opts.onThink) : this.readOnce(res);
   }
 
   private async readOnce(res: Response): Promise<string> {
@@ -96,7 +96,7 @@ export class OpenRouterProvider implements LLMProvider {
   }
 
   /** Parses an OpenAI-style `data: {...}\n\n` SSE stream of delta chunks. */
-  private async readStream(res: Response, onToken: (t: string) => void, signal?: AbortSignal): Promise<string> {
+  private async readStream(res: Response, onToken: (t: string) => void, signal?: AbortSignal, onThink?: (t: string) => void): Promise<string> {
     if (!res.body) throw new Error("Empty response body");
     const decoder = new TextDecoder();
     let buffer = "";
@@ -108,14 +108,16 @@ export class OpenRouterProvider implements LLMProvider {
       if (payload === "[DONE]") return;
       try {
         const evt = JSON.parse(payload) as {
-          choices?: Array<{ delta?: { content?: string } }>;
+          choices?: Array<{ delta?: { content?: string; reasoning?: string; reasoning_content?: string } }>;
           error?: { message?: string };
         };
         if (evt.error?.message) throw new Error(`OpenRouter: ${evt.error.message}`);
-        const delta = evt.choices?.[0]?.delta?.content;
-        if (delta) {
-          out += delta;
-          onToken(delta);
+        const d = evt.choices?.[0]?.delta;
+        const reasoning = d?.reasoning ?? d?.reasoning_content;
+        if (reasoning) onThink?.(reasoning);
+        if (d?.content) {
+          out += d.content;
+          onToken(d.content);
         }
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("OpenRouter:")) throw err;

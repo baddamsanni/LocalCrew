@@ -126,6 +126,10 @@ export interface SessionMessage {
   files?: FileCard[];
   /** User pressed Stop mid-generation — partial reply. */
   stopped?: boolean;
+  /** Reasoning stream captured during this turn (Thinking drawer). */
+  thinkingLog?: string;
+  /** Tool/action timeline produced during this turn. */
+  actionSteps?: ActionStep[];
 }
 
 /** A document uploaded via the paperclip / drag-drop (parsed server-side). */
@@ -297,10 +301,22 @@ export type ServerEvent =
   | { type: "approval:resolved"; approvalId: string; approved: boolean }
   | { type: "connector:updated"; connectors: ConnectorState };
 
+/** One live action row in the Thinking & Actions drawer. */
+export interface ActionStep {
+  stepId: string;
+  title: string;
+  detail?: string;
+  toolName?: string;
+  state: "running" | "done" | "error";
+  durationMs?: number;
+}
+
 /** Run-scoped events streamed by POST /api/chat/stream. */
 export type CrewEvent =
   | { type: "run:started"; runId: string; sessionId: string; taskId?: number; mode: Mode }
-  | { type: "run:status"; runId: string; label: string }
+  | { type: "run:status"; runId: string; label: string; tool?: string }
+  | { type: "status"; runId: string; agent?: ChatAgent; step: ActionStep }
+  | { type: "thinking"; runId: string; agent?: ChatAgent; delta: string }
   | { type: "agent:status"; runId: string; agent: ChatAgent; status: "thinking" | "writing" | "done" }
   | { type: "agent:token"; runId: string; agent: ChatAgent; text: string }
   | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
@@ -357,6 +373,10 @@ export type FeedItem =
       files?: FileCard[];
       /** User pressed Stop mid-stream — partial reply kept. */
       stopped?: boolean;
+      /** Reasoning stream for this turn (Thinking drawer). */
+      thinking?: string;
+      /** Tool/action timeline for this turn. */
+      steps?: ActionStep[];
       persisted?: boolean;
       ts: string;
       seq: number;

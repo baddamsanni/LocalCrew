@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { HOME_DIR } from "../paths.js";
 import type { FileCard } from "../attachments.js";
-import type { SubagentArtifact } from "../orchestrator/orchestrator.js";
+import type { ActionStep, SubagentArtifact } from "../orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "../orchestrator/prompts.js";
 
 export interface SessionMessage {
@@ -26,6 +26,11 @@ export interface SessionMessage {
   files?: FileCard[];
   /** User pressed Stop mid-generation — partial reply. */
   stopped?: boolean;
+  /** Reasoning deltas streamed during this turn (think blocks, cloud
+   * reasoning fields, orchestrator narration) — feeds the Thinking drawer. */
+  thinkingLog?: string;
+  /** Tool/action timeline produced during this turn. */
+  actionSteps?: ActionStep[];
 }
 
 /** Cached condensation of older turns — covers messages with seq ≤ upToSeq. */

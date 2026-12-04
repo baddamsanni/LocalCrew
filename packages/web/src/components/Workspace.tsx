@@ -1,6 +1,7 @@
-import { FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X } from "lucide-react";
+import { Brain, FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type {
+  ActionStep,
   ChatSessionMeta,
   ContextUsage,
   DownloadProgress,
@@ -24,6 +25,7 @@ import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
 import { Rail, type NavView } from "./Rail";
 import { SubagentPanel } from "./SubagentPanel";
+import { ThinkingPanel } from "./ThinkingPanel";
 
 export interface WorkspaceProps {
   hw: HardwareResponse;
@@ -52,6 +54,11 @@ export interface WorkspaceProps {
   paneTab: "agents" | "preview";
   subagents: SubagentState[];
   previews: PreviewPayload[];
+  /** Thinking & Actions drawer open state + contents for the latest turn. */
+  thinkingOpen: boolean;
+  turnSteps: ActionStep[];
+  turnThinking: string;
+  onToggleThinking: (open: boolean) => void;
   cloud: CloudCfg;
   onModeChange: (m: Mode) => void;
   onTogglePane: () => void;
@@ -311,6 +318,34 @@ export function Workspace(props: WorkspaceProps) {
 
               <div className="shrink-0 px-4 pb-4">
                 <div className="mx-auto max-w-3xl">
+                  {!props.thinkingOpen && (props.turnThinking.length > 0 || props.turnSteps.length > 0) && (
+                    <div className="mb-2 flex justify-center">
+                      <button
+                        onClick={() => props.onToggleThinking(true)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1 text-[11px] text-zinc-500 shadow-sm hover:border-indigo-300 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-indigo-400"
+                      >
+                        {props.running ? (
+                          <>
+                            <span className="relative flex h-2 w-2">
+                              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-75" />
+                              <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-500" />
+                            </span>
+                            See what I'm thinking…
+                            {[...props.turnSteps].reverse().find((s) => s.state === "running") && (
+                              <span className="max-w-40 truncate text-zinc-400 dark:text-zinc-500">
+                                · {[...props.turnSteps].reverse().find((s) => s.state === "running")!.title}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Brain size={12} className="text-zinc-400" />
+                            See what I'm thinking{props.turnSteps.length > 0 ? ` (${props.turnSteps.length} steps)` : ""}
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                   {pending.length > 0 && (
                     <div className="mb-2 flex flex-wrap gap-1.5">
                       {pending.map((a) => (
@@ -412,6 +447,15 @@ export function Workspace(props: WorkspaceProps) {
                 </div>
               </div>
             </div>
+
+            {props.thinkingOpen && props.view === "chat" && (
+              <ThinkingPanel
+                steps={props.turnSteps}
+                thinking={props.turnThinking}
+                running={props.running}
+                onClose={() => props.onToggleThinking(false)}
+              />
+            )}
 
             {showPane && (
               <div className="w-1/2 shrink-0 border-l border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/40">

@@ -27,7 +27,7 @@ import { McpClient } from "./connectors/mcp.js";
 import { builtinSpecs, ToolRegistry, type ToolSpec } from "./tools/registry.js";
 import { runConnectorTurn } from "./connectors/runner.js";
 import { TelegramBridge } from "./connectors/telegram.js";
-import { runChat, type CrewEvent } from "./orchestrator/orchestrator.js";
+import { runChat, type ActionStep, type CrewEvent } from "./orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "./orchestrator/prompts.js";
 import { ensureDirs, MODELS_DIR } from "./paths.js";
 import { ProviderManager } from "./providers/manager.js";
@@ -252,7 +252,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       requestApproval: write
         ? (req: { id: string; tool: string; summary: string; detail: Record<string, unknown> }) =>
             new Promise<boolean>((resolve) => {
-              pendingApprovals.set(req.id, resolve);
+              pendingApprovals.set(req.id, (approved) => {
+                write({ type: "approval_resolved", runId: runIdRef?.id ?? "", approvalId: req.id, approved });
+                resolve(approved);
+              });
               write({ type: "approval_required", runId: runIdRef?.id ?? "", approval: req });
             })
         : undefined,
@@ -1219,12 +1222,22 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     // recorded assistant message so downloads persist in the chat JSON.
     const pendingFiles: FileCard[] = [];
 
+    // Thinking & Actions drawer state — step timeline + reasoning log that
+    // persists onto the assistant message for post-hoc inspection.
+    const actionSteps: ActionStep[] = [];
+    const openSteps = new Map<string, number>(); // stepId -> actionSteps index
+    const stepStart = new Map<string, number>();
+    let thinkingLog = "";
+    let stepSeq = 0;
+
     const say = (agent: ChatAgent, content: string) => {
       // Skip empty turns (e.g. Stop pressed before the first token).
       if (!content.trim() && pendingFiles.length === 0) return;
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
       const messageId = crypto.randomUUID();
       const files = pendingFiles.length ? pendingFiles.splice(0) : undefined;
+      const steps = actionSteps.length ? [...actionSteps] : undefined;
+      const thoughts = thinkingLog || undefined;
       emitEvent({ type: "agent:message", message: { ...msg, messageId, sessionId: session!.id } });
       workspace.appendMessage(session!.id, {
         id: messageId,
@@ -1234,6 +1247,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         ts: new Date().toISOString(),
         modelUsed: provider.modelName,
         files,
+        actionSteps: steps,
+        thinkingLog: thoughts,
         ...(abort.signal.aborted ? { stopped: true } : {}),
       } satisfies SessionMessage);
     };
@@ -1260,12 +1275,71 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     // consolidated completion event.
     let pendingDone: CrewEvent | undefined;
     const runIdRef = { id: "" };
+    const send = (evt: CrewEvent) => {
+      if (!dead()) reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+    };
+    /** Upsert a timeline step + stream it to the Thinking & Actions drawer. */
+    const emitStep = (step: ActionStep, agent?: ChatAgent) => {
+      const i = openSteps.get(step.stepId);
+      if (step.state === "running") {
+        if (i === undefined) {
+          openSteps.set(step.stepId, actionSteps.length);
+          stepStart.set(step.stepId, Date.now());
+          actionSteps.push(step);
+        }
+      } else if (i !== undefined) {
+        const prev = actionSteps[i];
+        step.durationMs = step.durationMs ?? Date.now() - (stepStart.get(step.stepId) ?? Date.now());
+        // Closing events carry just stepId+state — keep the original fields.
+        actionSteps[i] = { ...prev, ...step, title: step.title || prev.title };
+        step = actionSteps[i];
+        openSteps.delete(step.stepId);
+      } else {
+        // Instant done/error step (e.g. "Used X" summaries) — record it.
+        actionSteps.push(step);
+      }
+      send({ type: "status", runId: runIdRef.id, agent, step });
+    };
+    /** A new running step — closes the previous generic run:status step. */
+    let lastStatusStepId: string | undefined;
+    const openStep = (title: string, tool?: string, stepId?: string) => {
+      if (lastStatusStepId) emitStep({ stepId: lastStatusStepId, title: "", state: "done" });
+      const id = stepId ?? `step-${++stepSeq}`;
+      lastStatusStepId = stepId ? lastStatusStepId : id;
+      emitStep({ stepId: id, title, toolName: tool, state: "running" });
+    };
     const write = (evt: CrewEvent) => {
-      if (dead()) return;
       if (evt.runId) runIdRef.id = evt.runId;
-      if (evt.type === "file_ready") pendingFiles.push(evt.file);
-      if (evt.type === "run:done") pendingDone = evt;
-      else reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
+      if (evt.type === "file_ready") {
+        pendingFiles.push(evt.file);
+        emitStep({ stepId: `file-${evt.file.fileId}`, title: `Produced ${evt.file.filename}`, state: "done", durationMs: 0 });
+      }
+      if (evt.type === "thinking") thinkingLog += evt.delta;
+      if (evt.type === "run:status") {
+        // "Used X" labels are completion summaries — land as instant done
+        // steps instead of lingering as "running" until the next step.
+        if (evt.label.startsWith("Used ")) {
+          if (lastStatusStepId) emitStep({ stepId: lastStatusStepId, title: "", state: "done" });
+          lastStatusStepId = undefined;
+          emitStep({ stepId: `step-${++stepSeq}`, title: evt.label, toolName: evt.tool, state: "done", durationMs: 0 });
+        } else openStep(evt.label, evt.tool);
+      }
+      if (evt.type === "subagent_assigned")
+        emitStep({ stepId: `sub-${evt.subagent}`, title: `Sub-agent ${evt.subagent}`, detail: evt.title, state: "running" }, "builder");
+      if (evt.type === "subagent_done")
+        emitStep({ stepId: `sub-${evt.subagent}`, title: "", state: "done" });
+      if (evt.type === "approval_required")
+        emitStep({ stepId: `approval-${evt.approval.id}`, title: "Awaiting your approval", detail: evt.approval.summary, toolName: evt.approval.tool, state: "running" });
+      if (evt.type === "approval_resolved")
+        emitStep({ stepId: `approval-${evt.approvalId}`, title: "", state: evt.approved ? "done" : "error" });
+      if (evt.type === "run:done") {
+        pendingDone = evt;
+        // Close anything still open so the persisted timeline ends cleanly.
+        for (const stepId of [...openSteps.keys()])
+          emitStep({ stepId, title: "", state: evt.outcome === "error" ? "error" : "done" });
+        return;
+      }
+      send(evt);
     };
 
     const ctx = await prepareContext({

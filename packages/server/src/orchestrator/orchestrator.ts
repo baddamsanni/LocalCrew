@@ -18,9 +18,22 @@ import {
   type SubAgent,
 } from "./prompts.js";
 
+/** One live action row in the Thinking & Actions drawer (tool call, scan,
+ * sub-agent step, approval wait). */
+export interface ActionStep {
+  stepId: string;
+  title: string;
+  detail?: string;
+  toolName?: string;
+  state: "running" | "done" | "error";
+  durationMs?: number;
+}
+
 export type CrewEvent =
   | { type: "run:started"; runId: string; sessionId: string; taskId?: number; mode: Mode }
-  | { type: "run:status"; runId: string; label: string }
+  | { type: "run:status"; runId: string; label: string; tool?: string }
+  | { type: "status"; runId: string; agent?: ChatAgent; step: ActionStep }
+  | { type: "thinking"; runId: string; agent?: ChatAgent; delta: string }
   | { type: "agent:status"; runId: string; agent: ChatAgent; status: "thinking" | "writing" | "done" }
   | { type: "agent:token"; runId: string; agent: ChatAgent; text: string }
   | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
@@ -335,6 +348,8 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   // File/folder questions get REAL fs results injected into the prompt — the
   // model answers from data even if it never emits a <<tool:…>> marker.
   let promptText = opts.prompt;
+  const toolNames = opts.tools ? "tools enabled" : "direct answer";
+  emit({ type: "thinking", runId, agent: "assistant", delta: `Routing: ${mode} mode · ${toolNames} · brain ${provider.modelName}\n` });
 
   // ---- Attached documents -------------------------------------------------
   // Pin the attachment list inside the user turn so the model knows exactly
@@ -495,6 +510,60 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     return tail;
   };
 
+  // ---- Thinking stream -------------------------------------------------------
+  // Think-block sources: `<think>…</think>` (cloud models that inline
+  // reasoning), `<|channel>thought…<channel|>` and `<|think>…<think|>` (Gemma 4
+  // native control blocks). Content streams live into the Thinking drawer.
+  const THINK_STARTS = ["<|channel>thought", "<|think>", "<think>"];
+  const THINK_ENDS = ["<channel|>", "<think|>", "</think>"];
+  const THINK_END_LEN = Math.max(...THINK_ENDS.map((e) => e.length));
+  /** Incremental think-block extractor over a growing `raw` buffer. */
+  const makeThinkScanner = (agent: ChatAgent) => {
+    let scanPos = 0;
+    let inner: number | null = null; // content start of the open think block
+    let flushedThink = 0;
+    return (raw: string) => {
+      for (;;) {
+        if (inner === null) {
+          let best = -1;
+          let mLen = 0;
+          for (const m of THINK_STARTS) {
+            const i = raw.indexOf(m, scanPos);
+            if (i !== -1 && (best === -1 || i < best)) {
+              best = i;
+              mLen = m.length;
+            }
+          }
+          if (best === -1) return;
+          inner = best + mLen;
+          flushedThink = inner;
+          scanPos = inner;
+        } else {
+          let eIdx = -1;
+          let eLen = 0;
+          for (const e of THINK_ENDS) {
+            const i = raw.indexOf(e, inner);
+            if (i !== -1 && (eIdx === -1 || i < eIdx)) {
+              eIdx = i;
+              eLen = e.length;
+            }
+          }
+          // Withhold THINK_END_LEN so a split end marker can't leak a fragment.
+          const safeEnd = eIdx === -1 ? Math.max(inner, raw.length - THINK_END_LEN) : eIdx;
+          if (safeEnd > flushedThink) {
+            emit({ type: "thinking", runId, agent, delta: raw.slice(flushedThink, safeEnd) });
+            flushedThink = safeEnd;
+          }
+          if (eIdx === -1) return;
+          inner = null;
+          scanPos = eIdx + eLen;
+        }
+      }
+    };
+  };
+  /** Structured orchestrator reasoning — narrates decisions the model didn't. */
+  const think = (agent: ChatAgent, delta: string) => emit({ type: "thinking", runId, agent, delta });
+
   /** One visible main-chat turn (qa/agent) — streams tokens. */
   const visibleTurn = async (
     agent: Exclude<ChatAgent, "system">,
@@ -503,6 +572,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     maxTokens: number,
   ): Promise<string> => {
     emit({ type: "agent:status", runId, agent, status: "thinking" });
+    const thinkScan = makeThinkScanner(agent);
     let acc = "";
     let flushed = 0;
     let streamed = false;
@@ -511,8 +581,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       messages,
       maxTokens,
       signal: opts.signal,
+      onThink: (t) => emit({ type: "thinking", runId, agent, delta: t }),
       onToken: (t) => {
         acc += t;
+        thinkScan(acc);
         const markIdx = firstMark(acc, flushed);
         const safeEnd = markIdx === -1 ? Math.max(flushed, acc.length - MARK_LEN) : markIdx;
         if (safeEnd > flushed) {
@@ -582,6 +654,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     maxTokens: number,
   ): Promise<string> => {
     emit({ type: "agent:status", runId, agent, status: "thinking" });
+    const thinkScan = makeThinkScanner(agent);
     const msgs = [...messages];
     const used: string[] = [];
     let lastText = "";
@@ -595,8 +668,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         messages: msgs,
         maxTokens,
         signal: opts.signal,
+        onThink: (t) => emit({ type: "thinking", runId, agent, delta: t }),
         onToken: (t) => {
           raw += t;
+          thinkScan(raw);
           const markIdx = firstMark(raw, flushed);
           // Emit up to the marker (or to len-MARK so a split marker stays held).
           const safeEnd = markIdx === -1 ? Math.max(flushed, raw.length - MARK_LEN) : markIdx;
@@ -635,10 +710,12 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       msgs.push({ role: "assistant", content: lastText });
       const results: string[] = [];
       for (const call of calls) {
-        emit({ type: "run:status", runId, label: toolLabel(call) });
+        emit({ type: "run:status", runId, label: toolLabel(call), tool: call.name });
         used.push(call.name);
+        think(agent, `\n→ ${call.name}(${JSON.stringify(call.args).slice(0, 240)})\n`);
         const r = await opts.tools!.execute(call);
         if (!r.ok) console.error(`[tools] ${call.name} failed:`, r.error, "| args:", JSON.stringify(call.args).slice(0, 500));
+        think(agent, `← ${call.name}: ${r.ok ? "ok" : `FAILED — ${r.error}`}\n`);
         if (r.preview) emit({ type: "preview", runId, preview: r.preview });
         if (r.fileReady) emit({ type: "file_ready", runId, file: r.fileReady });
         results.push(`<tool_result name="${call.name}">${r.ok ? r.result : `ERROR: ${r.error}`}</tool_result>`);
@@ -673,6 +750,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     messages: ChatMessage[],
   ): Promise<string> => {
     const label = SUBAGENT_PROMPTS[subagent].label;
+    const thinkScan = makeThinkScanner("builder");
     // Providers occasionally return empty output — retry once before failing.
     for (let attempt = 0; attempt < 2; attempt++) {
       let acc = "";
@@ -681,8 +759,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         messages,
         maxTokens: MAX_TOKENS.sub,
         signal: opts.signal,
+        onThink: (t) => emit({ type: "thinking", runId, agent: "builder", delta: t }),
         onToken: (t) => {
           acc += t;
+          thinkScan(acc);
           emit({ type: "subagent_chunk", runId, subagent, text: t });
         },
       });
@@ -747,6 +827,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
     emit({ type: "run:status", runId, label: "Builder is breaking down the task…" });
     emit({ type: "agent:status", runId, agent: "builder", status: "thinking" });
+    think("builder", "Decomposing the request into sub-agent assignments…\n");
 
     const planText = await provider.generateTurn({
       systemPrompt: sys(BUILDER_PLAN_PROMPT),
@@ -754,6 +835,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       jsonSchema: PLAN_SCHEMA,
       maxTokens: MAX_TOKENS.plan,
       signal: opts.signal,
+      onThink: (t) => emit({ type: "thinking", runId, agent: "builder", delta: t }),
     });
     emit({ type: "agent:status", runId, agent: "builder", status: "done" });
 
@@ -781,6 +863,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     emit({ type: "run:status", runId, label: `Builder → assigning ${assignments.length} sub-tasks` });
     for (const a of assignments) {
       emit({ type: "subagent_assigned", runId, subagent: a.subagent, title: a.title });
+      think("builder", `→ ${a.subagent}: ${a.title}\n`);
     }
 
     // Architect → Executor → Reviewer, each seeing upstream output.

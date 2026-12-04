@@ -56,6 +56,12 @@ export function App() {
   const [paneTab, setPaneTab] = useState<"agents" | "preview">("agents");
   const [subagents, setSubagents] = useState<SubagentState[]>([]);
   const [previews, setPreviews] = useState<PreviewPayload[]>([]);
+  // Thinking & Actions drawer — open pref persists; the per-turn dismiss flag
+  // stops auto-open re-opening a panel the user just closed.
+  const [thinkingOpen, setThinkingOpen] = useState(() => localStorage.getItem("localcrew-thinking-panel") === "open");
+  const thinkingDismissed = useRef(false);
+  const [turnSteps, setTurnSteps] = useState<import("./types").ActionStep[]>([]);
+  const [turnThinking, setTurnThinking] = useState("");
   // Monotonic feed ordering + run-scoped locks (sessionId/mode must not drift mid-turn).
   const seqRef = useRef(0);
   const runningRef = useRef(false);
@@ -280,6 +286,8 @@ export function App() {
     setPaneTab("agents");
     setPaneOpen(false);
     setRunStatus(null);
+    setTurnSteps([]);
+    setTurnThinking("");
     setView("chat");
     seqRef.current = 0;
   }, []);
@@ -300,9 +308,26 @@ export function App() {
         }
         if (m.role === "user")
           return { kind: "user", id: m.id, text: m.content, attachments: m.attachments, ts: m.ts, seq };
-        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, files: m.files, stopped: m.stopped, ts: m.ts, seq };
+        return {
+          kind: "agent",
+          id: m.id,
+          agent: toChatAgent(m.agent ?? "system"),
+          text: m.content,
+          status: "done",
+          persisted: true,
+          files: m.files,
+          stopped: m.stopped,
+          thinking: m.thinkingLog,
+          steps: m.actionSteps,
+          ts: m.ts,
+          seq,
+        };
       }),
     );
+    // The drawer + pill show the latest turn that produced steps/thoughts.
+    const lastWithLog = [...session.messages].reverse().find((m) => m.actionSteps?.length || m.thinkingLog);
+    setTurnSteps(lastWithLog?.actionSteps ?? []);
+    setTurnThinking(lastWithLog?.thinkingLog ?? "");
     const arts = session.artifacts ?? [];
     setSubagents(arts.map((a) => ({ name: a.name, title: a.title, output: a.output, status: "done" })));
     setPreviews([]);
@@ -348,6 +373,11 @@ export function App() {
       ]);
       setRunning(true);
       setRunStatus(null);
+      // New turn: fresh drawer contents; the ✕ dismiss flag resets so the
+      // panel may auto-open on this turn's first step.
+      setTurnSteps([]);
+      setTurnThinking("");
+      thinkingDismissed.current = false;
       if (lockedMode === "builder") setSubagents([]);
       void streamChat(
         { prompt, sessionId: lockedSession ?? undefined, mode: lockedMode, attachmentIds: atts?.map((a) => a.attachmentId) },
@@ -360,6 +390,25 @@ export function App() {
           case "run:status":
             setRunStatus(evt.label);
             updateLiveAgent("assistant", (it) => ({ ...it, activity: evt.label }));
+            break;
+          case "status":
+            // Auto-open the drawer on the first real action — unless the user
+            // explicitly dismissed it for this turn.
+            if (!thinkingDismissed.current) setThinkingOpen(true);
+            setTurnSteps((ss) => {
+              const i = ss.findIndex((s) => s.stepId === evt.step.stepId);
+              return i === -1 ? [...ss, evt.step] : ss.map((s, j) => (j === i ? evt.step : s));
+            });
+            updateLiveAgent(evt.agent ?? "assistant", (it) => {
+              const i = (it.steps ?? []).findIndex((s) => s.stepId === evt.step.stepId);
+              const steps = i === -1 ? [...(it.steps ?? []), evt.step] : (it.steps ?? []).map((s, j) => (j === i ? evt.step : s));
+              return { ...it, steps };
+            });
+            break;
+          case "thinking":
+            if (!thinkingDismissed.current) setThinkingOpen(true);
+            setTurnThinking((t) => t + evt.delta);
+            updateLiveAgent(evt.agent ?? "assistant", (it) => ({ ...it, thinking: (it.thinking ?? "") + evt.delta }));
             break;
           case "agent:status":
             updateLiveAgent(evt.agent, (it) => ({
@@ -450,6 +499,14 @@ export function App() {
     updateLiveAgent("assistant", (it) => ({ ...it, status: "done", activity: undefined, stopped: true }));
     setRunning(false);
     setRunStatus(null);
+  }, []);
+
+  /** Thinking drawer toggle — persists the open pref; closing marks the
+   * current turn dismissed so auto-open won't re-pop it mid-run. */
+  const toggleThinking = useCallback((open: boolean) => {
+    setThinkingOpen(open);
+    localStorage.setItem("localcrew-thinking-panel", open ? "open" : "closed");
+    thinkingDismissed.current = !open;
   }, []);
 
   const respondApproval = useCallback((id: string, approved: boolean) => {
@@ -566,6 +623,10 @@ export function App() {
         paneTab={paneTab}
         subagents={subagents}
         previews={previews}
+        thinkingOpen={thinkingOpen}
+        turnSteps={turnSteps}
+        turnThinking={turnThinking}
+        onToggleThinking={toggleThinking}
         cloud={{
           service: settings.openrouter.service,
           model: settings.openrouter.model,
