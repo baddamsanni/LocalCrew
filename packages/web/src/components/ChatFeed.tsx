@@ -1,5 +1,6 @@
 import { Bot, FileCheck, Hammer, Info } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { md } from "../markdown";
 import type { ChatAgent, FeedItem } from "../types";
 
 const AGENT_META: Record<ChatAgent, { label: string; Icon: typeof Bot; badge: string }> = {
@@ -25,8 +26,11 @@ function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
             </span>
           )}
         </div>
-        <div className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">
-          {item.text}
+        <div className="text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">
+          <div
+            className="prose prose-sm max-w-none dark:prose-invert prose-p:my-2 prose-ul:my-2 prose-ol:my-2 prose-li:my-0.5 prose-headings:my-3 prose-pre:my-2 prose-pre:bg-zinc-100 prose-pre:text-zinc-800 dark:prose-pre:bg-zinc-800 dark:prose-pre:text-zinc-100 prose-code:before:content-none prose-code:after:content-none"
+            dangerouslySetInnerHTML={{ __html: md(item.text) }}
+          />
           {item.status === "writing" && (
             <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-zinc-400 align-middle" />
           )}

@@ -1,5 +1,6 @@
 import { CheckCircle2, CircleDashed, Hammer, ListChecks, Loader2, SearchCheck } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { md } from "../markdown";
 import type { SubagentState } from "../types";
 
 const META: Record<SubagentState["name"], { label: string; sub: string; Icon: typeof Hammer; badge: string }> = {
@@ -66,12 +67,15 @@ function SubagentCard({ agent }: { agent: SubagentState }) {
       </div>
       <div ref={outRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {agent.output ? (
-          <p className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-            {agent.output}
+          <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+            <div
+              className="prose prose-xs max-w-none dark:prose-invert prose-p:my-1.5 prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0.5 prose-headings:my-2 prose-pre:my-1.5 prose-pre:bg-zinc-100 prose-pre:text-zinc-800 dark:prose-pre:bg-zinc-800 dark:prose-pre:text-zinc-100 prose-code:before:content-none prose-code:after:content-none"
+              dangerouslySetInnerHTML={{ __html: md(agent.output) }}
+            />
             {agent.status === "working" && (
               <span className="ml-0.5 inline-block h-3 w-1 animate-pulse rounded-sm bg-zinc-400 align-middle" />
             )}
-          </p>
+          </div>
         ) : (
           <p className="text-[11px] italic text-zinc-400 dark:text-zinc-600">
             {agent.status === "queued" ? "Waiting for upstream sub-agents…" : "Starting…"}
