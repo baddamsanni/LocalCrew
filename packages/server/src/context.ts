@@ -53,36 +53,69 @@ export async function prepareContext(opts: {
 
   const tail = msgs.slice(-CONTEXT_LIMITS.tailKeep);
   const older = msgs.slice(0, -CONTEXT_LIMITS.tailKeep);
-  const seqOf = (m: SessionMessage, i: number) => m.seq ?? i;
-  const boundarySeq = seqOf(older[older.length - 1], older.length - 1);
 
-  let text = opts.cached?.text ?? "";
-  if (!opts.cached || opts.cached.upToSeq !== boundarySeq) {
-    // Fold in only the delta since the cached summary — never a full rewrite.
-    const delta = older.filter((m, i) => seqOf(m, i) > (opts.cached?.upToSeq ?? -1));
-    const transcript = delta
-      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
-      .join("\n\n");
-    const source = text
-      ? `Existing brief:\n${text}\n\nNew turns to fold in:\n${transcript}`
-      : transcript;
-    try {
-      const fresh = (
-        await opts.provider.generateTurn({
-          systemPrompt: SUMMARIZE_SYSTEM,
-          messages: [{ role: "user", content: source }],
-          maxTokens: MAX_SUMMARY_TOKENS,
-        })
-      ).trim();
-      if (fresh) text = fresh;
-    } catch {
-      // Summarization failed — keep the cached brief (or none) rather than killing the run.
-    }
-    if (text) opts.saveSummary?.({ text, upToSeq: boundarySeq });
-  }
+  const summary = await summarize({ older, provider: opts.provider, cached: opts.cached });
+  if (summary) opts.saveSummary?.(summary);
 
   return {
     messages: tail.map(({ role, content }) => ({ role, content })),
-    contextNote: text ? `[Earlier in this conversation]\n${text}` : undefined,
+    contextNote: summary?.text ? `[Earlier in this conversation]\n${summary.text}` : undefined,
   };
+}
+
+const seqOf = (m: SessionMessage, i: number) => m.seq ?? i;
+
+/** Fold turns older than the tail into the cached brief — delta-only. */
+async function summarize(opts: {
+  older: SessionMessage[];
+  provider: LLMProvider;
+  cached?: RollingSummary;
+}): Promise<RollingSummary | undefined> {
+  const boundarySeq = seqOf(opts.older[opts.older.length - 1], opts.older.length - 1);
+  let text = opts.cached?.text ?? "";
+  if (opts.cached && opts.cached.upToSeq === boundarySeq) return opts.cached;
+
+  const delta = opts.older.filter((m, i) => seqOf(m, i) > (opts.cached?.upToSeq ?? -1));
+  const transcript = delta
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
+    .join("\n\n");
+  const source = text
+    ? `Existing brief:\n${text}\n\nNew turns to fold in:\n${transcript}`
+    : transcript;
+  try {
+    const fresh = (
+      await opts.provider.generateTurn({
+        systemPrompt: SUMMARIZE_SYSTEM,
+        messages: [{ role: "user", content: source }],
+        maxTokens: MAX_SUMMARY_TOKENS,
+      })
+    ).trim();
+    if (fresh) text = fresh;
+  } catch {
+    // Summarization failed — keep the cached brief (or none).
+  }
+  return text ? { text, upToSeq: boundarySeq } : undefined;
+}
+
+/**
+ * Manual "Compact" action (Cursor/Devin-style): summarize everything except
+ * the last `keepTail` turns into the session's rolling summary right now.
+ */
+export async function compactNow(opts: {
+  messages: SessionMessage[];
+  provider: LLMProvider;
+  cached?: RollingSummary;
+  keepTail?: number;
+  saveSummary?: (s: RollingSummary) => void;
+}): Promise<RollingSummary | undefined> {
+  const msgs = opts.messages.filter((m) => m.kind !== "note");
+  const keep = opts.keepTail ?? 4;
+  if (msgs.length <= keep) return opts.cached;
+  const summary = await summarize({
+    older: msgs.slice(0, -keep),
+    provider: opts.provider,
+    cached: opts.cached,
+  });
+  if (summary) opts.saveSummary?.(summary);
+  return summary;
 }

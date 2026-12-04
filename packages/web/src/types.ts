@@ -36,6 +36,20 @@ export interface ModelSelection {
   reason: string;
 }
 
+export interface ModelSettings {
+  contextSize?: number;
+  maxTokens?: number;
+  temperature?: number;
+  compactAt?: number;
+}
+
+export interface ContextUsage {
+  usedTokens: number;
+  contextSize: number;
+  compactAt: number;
+  breakdown: { systemTools: number; history: number; headroom: number };
+}
+
 export interface HardwareStats {
   totalRamGb: number;
   /** Real "used" memory — active + wired + compressed (Activity Monitor parity). */

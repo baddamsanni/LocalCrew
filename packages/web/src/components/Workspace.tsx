@@ -1,7 +1,8 @@
-import { PanelLeftClose, PanelLeftOpen, PanelRight, SendHorizonal } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, PanelRight, RefreshCw, SendHorizonal } from "lucide-react";
 import { useState } from "react";
 import type {
   ChatSessionMeta,
+  ContextUsage,
   DownloadProgress,
   EngineStatus,
   FeedItem,
@@ -25,6 +26,9 @@ export interface WorkspaceProps {
   hw: HardwareResponse;
   /** Live RAM snapshot (null until the first poll lands). */
   ram: HardwareStats | null;
+  /** Live context-window usage for the active session. */
+  ctxUsage: ContextUsage | null;
+  compacting: boolean;
   providers: ProviderInfo[];
   sessions: ChatSessionMeta[];
   activeSessionId: string | null;
@@ -57,9 +61,49 @@ export interface WorkspaceProps {
   onSwitchModel: (id: string) => void;
   onDownloadModel: (id: string) => void;
   onUnloadModel: () => void;
+  modelSettings: Record<string, import("../types").ModelSettings>;
+  onSaveModelSettings: (modelId: string, patch: import("../types").ModelSettings) => void;
+  onReloadModel: (id: string) => void;
   onOpenSettings: () => void;
   onSend: (prompt: string) => void;
+  onCompact: () => void;
   onBackToOnboarding: () => void;
+}
+
+const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
+
+/** Cursor/Devin-style context bar — usage % + manual compact. */
+function ContextMeter({ usage, compacting, onCompact }: { usage: ContextUsage; compacting: boolean; onCompact: () => void }) {
+  const pct = Math.min(1, usage.usedTokens / usage.contextSize);
+  const tone = pct >= 0.9 ? "text-red-600 dark:text-red-400" : pct >= 0.75 ? "text-amber-600 dark:text-amber-400" : "text-zinc-400 dark:text-zinc-500";
+  const bar = pct >= 0.9 ? "bg-red-500" : pct >= 0.75 ? "bg-amber-500" : "bg-emerald-500";
+  const b = usage.breakdown;
+  return (
+    <span className={`inline-flex items-center gap-1.5 ${tone}`} title={`System & Tools: ~${b.systemTools} tokens\nChat History: ~${b.history} tokens\nAvailable Headroom: ~${b.headroom} tokens\nAuto-compact at ${usage.compactAt}%`}>
+      <span className="relative h-3.5 w-3.5">
+        <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 -rotate-90">
+          <circle cx="10" cy="10" r="8" fill="none" strokeWidth="3" className="stroke-zinc-200 dark:stroke-zinc-700" />
+          <circle
+            cx="10" cy="10" r="8" fill="none" strokeWidth="3" strokeLinecap="round"
+            strokeDasharray={`${pct * 50.3} 50.3`}
+            className={bar.replace("bg-", "stroke-")}
+          />
+        </svg>
+      </span>
+      <span className="tabular-nums">
+        Context: {fmtK(usage.usedTokens)} / {fmtK(usage.contextSize)} tokens ({Math.round(pct * 100)}%)
+      </span>
+      <button
+        onClick={onCompact}
+        disabled={compacting}
+        className="ml-1 inline-flex items-center gap-1 rounded-full border border-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+        title="Summarize older turns now to free context"
+      >
+        <RefreshCw size={10} className={compacting ? "animate-spin" : ""} />
+        {compacting ? "Compacting…" : "Compact / Summarize"}
+      </button>
+    </span>
+  );
 }
 
 /** Compact live-RAM pill — amber ≥85% used, red ≥95%. */
@@ -142,6 +186,9 @@ export function Workspace(props: WorkspaceProps) {
               onUnloadModel={props.onUnloadModel}
               onSaveCloud={props.onSaveCloud}
               onOpenSettings={props.onOpenSettings}
+              modelSettings={props.modelSettings}
+              onSaveModelSettings={props.onSaveModelSettings}
+              onReloadModel={props.onReloadModel}
             />
           ) : (
             <span className="text-sm font-medium">
@@ -220,10 +267,15 @@ export function Workspace(props: WorkspaceProps) {
                       </button>
                     </div>
                   </div>
-                  <p className="mt-1.5 text-center text-[11px] text-zinc-400 dark:text-zinc-600">
-                    {props.running
-                      ? (props.runStatus ?? "Working…")
-                      : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`}
+                  <p className="mt-1.5 flex items-center justify-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-600">
+                    <span>
+                      {props.running
+                        ? (props.runStatus ?? "Working…")
+                        : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`}
+                    </span>
+                    {props.ctxUsage && (
+                      <ContextMeter usage={props.ctxUsage} compacting={props.compacting} onCompact={props.onCompact} />
+                    )}
                   </p>
                 </div>
               </div>

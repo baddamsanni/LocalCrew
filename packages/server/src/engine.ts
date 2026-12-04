@@ -1,5 +1,13 @@
+import os from "node:os";
 import type { GbnfJsonSchema } from "node-llama-cpp";
 import { emitEvent } from "./events.js";
+
+const GB = 1024 ** 3;
+
+/** RAM-aware default context window: 16K on ≥16 GB machines, 8K below. */
+export function defaultContextSize(): number {
+  return os.totalmem() / GB >= 16 ? 16384 : 8192;
+}
 
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
@@ -17,6 +25,12 @@ export interface AgentTurnOptions {
   onToken?: (text: string) => void;
   /** Soft cap on generated tokens. */
   maxTokens?: number;
+  /** Context window for this turn (default: RAM-aware via defaultContextSize()). */
+  contextSize?: number;
+  /** Sampling temperature (default: llama.cpp default). */
+  temperature?: number;
+  /** Auto-trim oldest messages when the prompt exceeds this % of contextSize (default 80). */
+  compactAt?: number;
 }
 
 /**
@@ -99,7 +113,28 @@ export class Engine {
     if (!this.llama || !this.model) throw new Error("No model loaded");
     const { LlamaChatSession } = await import("node-llama-cpp");
 
-    const context = await this.model.createContext({ contextSize: 4096 });
+    const contextSize = opts.contextSize ?? defaultContextSize();
+    // Sliding-window guard: never send a transcript that would trigger
+    // llama.cpp's context-shift compression — drop oldest turns first.
+    const budgetTokens = Math.floor((contextSize * (opts.compactAt ?? 80)) / 100);
+    const est = (s: string) => Math.ceil(s.length / 4);
+    let budget = budgetTokens - est(opts.systemPrompt) - (opts.maxTokens ?? 512);
+    if (budget < 256) budget = 256;
+
+    const messages = [...opts.messages];
+    const charsOf = () => messages.reduce((n, m) => n + m.content.length + 16, 0);
+    while (messages.length > 1 && charsOf() / 4 > budget) messages.shift();
+    // Last resort: a single oversized message — keep head + tail.
+    if (messages.length === 1 && est(messages[0].content) > budget) {
+      const keep = Math.floor(budget * 3.5);
+      const half = Math.floor(keep / 2);
+      messages[0] = {
+        ...messages[0],
+        content: `${messages[0].content.slice(0, half)}\n…[trimmed for context]…\n${messages[0].content.slice(-half)}`,
+      };
+    }
+
+    const context = await this.model.createContext({ contextSize });
     try {
       const session = new LlamaChatSession({
         contextSequence: context.getSequence(),
@@ -114,13 +149,14 @@ export class Engine {
           )
         : undefined;
 
-      const transcript = opts.messages
+      const transcript = messages
         .map((m) => `${m.role === "user" ? "User" : m.role === "system" ? "System" : "Assistant"}: ${m.content}`)
         .join("\n\n");
 
       return await session.prompt(transcript, {
         grammar,
         maxTokens: opts.maxTokens,
+        temperature: opts.temperature,
         onTextChunk: (chunk) => opts.onToken?.(chunk),
       });
     } finally {

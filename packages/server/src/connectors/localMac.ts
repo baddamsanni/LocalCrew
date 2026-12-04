@@ -134,9 +134,11 @@ export class LocalMacTools {
       if (!this.isAllowed(root)) return { ok: false, error: `Directory is outside the approved folders: ${root}` };
     }
 
-    const MAX_LIST = 60;
+    // ~2500-token cap: 40 newest files by mtime keeps the payload inside
+    // even a 4K-context local model's budget.
+    const MAX_LIST = 40;
     const byFolder: Record<string, number> = {};
-    const listing: string[] = [];
+    const entries_list: Array<{ path: string; size: number; mtime: number }> = [];
     let total = 0;
     let walked = 0;
 
@@ -159,15 +161,11 @@ export class LocalMacTools {
         }
         total++;
         byFolder[root]++;
-        if (listing.length < MAX_LIST) {
-          try {
-            const st = fs.statSync(full);
-            listing.push(
-              `- ${full} (${st.size} bytes, modified ${st.mtime.toISOString().slice(0, 10)})`,
-            );
-          } catch {
-            listing.push(`- ${full}`);
-          }
+        try {
+          const st = fs.statSync(full);
+          entries_list.push({ path: full, size: st.size, mtime: st.mtimeMs });
+        } catch {
+          entries_list.push({ path: full, size: 0, mtime: 0 });
         }
       }
     };
@@ -176,14 +174,23 @@ export class LocalMacTools {
       walk(root, 0, root);
     }
 
+    // Newest first — "files from past 2 days" style asks want recency.
+    const listing = entries_list
+      .sort((a, b) => b.mtime - a.mtime)
+      .slice(0, MAX_LIST)
+      .map(
+        (f) =>
+          `- ${f.path} (${f.size} bytes, modified ${f.mtime ? new Date(f.mtime).toISOString().slice(0, 10) : "?"})`,
+      );
+
     const counts = roots.map((r) => `  ${r}: ${byFolder[r]} files`).join("\n");
-    const truncated = total > listing.length ? `\n  …and ${total - listing.length} more` : "";
+    const truncated = total > listing.length ? `\n  …and ${total - listing.length} more (showing newest ${listing.length})` : "";
     return {
       ok: true,
       result:
         `totalFiles: ${total}\nbyFolder:\n${counts}\n` +
         (walked > MAX_WALK_ENTRIES ? "(listing truncated at walk cap)\n" : "") +
-        `files:\n${listing.join("\n")}${truncated}`,
+        `files (newest first):\n${listing.join("\n")}${truncated}`,
     };
   }
 
@@ -199,7 +206,10 @@ export class LocalMacTools {
         return { ok: false, error: `File too large to read inline (${(stat.size / 1024 ** 2).toFixed(1)} MB — cap is 512 KB)` };
       }
       const text = fs.readFileSync(resolved, "utf8");
-      return { ok: true, result: `--- ${resolved} (${stat.size} bytes) ---\n${text}` };
+      // ~2500-token snippet cap so a single read can't blow the context window.
+      const SNIP = 10_000;
+      const body = text.length > SNIP ? `${text.slice(0, SNIP)}\n…[truncated — ${text.length} chars total]` : text;
+      return { ok: true, result: `--- ${resolved} (${stat.size} bytes) ---\n${body}` };
     } catch (e) {
       return { ok: false, error: `Cannot read ${resolved}: ${e instanceof Error ? e.message : e}` };
     }

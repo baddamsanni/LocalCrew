@@ -13,7 +13,10 @@ interface OpenRouterConfig {
 export class OpenRouterProvider implements LLMProvider {
   readonly id = "openrouter" as const;
 
-  constructor(private cfg: OpenRouterConfig) {}
+  constructor(
+    private cfg: OpenRouterConfig,
+    private settings: () => { maxTokens?: number; temperature?: number } = () => ({}),
+  ) {}
 
   get label(): string {
     return CLOUD_SERVICES[this.cfg.service ?? "openrouter"]?.label ?? "OpenRouter";
@@ -41,7 +44,11 @@ export class OpenRouterProvider implements LLMProvider {
       messages,
       stream: Boolean(opts.onToken),
     };
-    if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+    const s = this.settings();
+    const maxTokens = s.maxTokens ?? opts.maxTokens;
+    const temperature = s.temperature ?? opts.temperature;
+    if (maxTokens) body.max_tokens = maxTokens;
+    if (temperature !== undefined) body.temperature = temperature;
     if (opts.jsonSchema) {
       body.response_format = {
         type: "json_schema",

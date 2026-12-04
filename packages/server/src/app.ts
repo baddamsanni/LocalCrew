@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import fs from "node:fs";
-import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ProviderId } from "./config.js";
-import { prepareContext } from "./context.js";
+import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ModelSettings, type ProviderId } from "./config.js";
+import { compactNow, estimateTokens, needsCompaction, prepareContext } from "./context.js";
 import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
-import { Engine } from "./engine.js";
+import { Engine, defaultContextSize } from "./engine.js";
 import { emitEvent, onEvent, type AgentMessagePayload, type ConnectorStatePayload, type TaskPayload } from "./events.js";
 import { detectHardware, memoryStats, type HardwareSpecs } from "./hardware.js";
 import { getModelById } from "./models.config.js";
@@ -258,18 +258,98 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { ok: true, started: true };
   });
 
-  app.post<{ Body: { modelId?: string } }>("/api/models/switch", async (req, reply) => {
+  app.post<{ Body: { modelId?: string; force?: boolean } }>("/api/models/switch", async (req, reply) => {
     const modelId = req.body?.modelId;
     const def = modelId ? getModelById(modelId) : undefined;
     if (!def) return reply.code(404).send({ error: `Unknown model: ${modelId}` });
     const modelPath = modelsDirPath(def.fileName);
     if (!fs.existsSync(modelPath)) return reply.code(409).send({ error: "Model is not downloaded" });
+    if (req.body?.force) await engine.unload();
     await engine.load(modelPath);
     db.setActiveModel(def.id);
     emitEvent({ type: "engine:status", status: "ready", modelId: def.id });
     emitProviders();
     emitConnectors();
     return { ok: true, active: def.id };
+  });
+
+  // ---- Per-model inference settings (gear icon sliders) --------------------
+  app.get("/api/models/settings", async () => ({ settings: config.get().modelSettings ?? {} }));
+
+  app.post<{
+    Body: { modelId?: string; contextSize?: number; maxTokens?: number; temperature?: number; compactAt?: number };
+  }>("/api/models/settings", async (req, reply) => {
+    const b = req.body ?? {};
+    if (!b.modelId) return reply.code(400).send({ error: "modelId required" });
+    const patch: ModelSettings = {};
+    const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072];
+    if (b.contextSize !== undefined) {
+      if (!CTX_STEPS.includes(b.contextSize)) return reply.code(400).send({ error: "contextSize must be 4K–128K" });
+      patch.contextSize = b.contextSize;
+    }
+    if (b.maxTokens !== undefined) {
+      if (b.maxTokens < 256 || b.maxTokens > 8192) return reply.code(400).send({ error: "maxTokens must be 256–8192" });
+      patch.maxTokens = Math.round(b.maxTokens);
+    }
+    if (b.temperature !== undefined) {
+      if (b.temperature < 0 || b.temperature > 1.5) return reply.code(400).send({ error: "temperature must be 0–1.5" });
+      patch.temperature = Math.round(b.temperature * 100) / 100;
+    }
+    if (b.compactAt !== undefined) {
+      if (b.compactAt < 60 || b.compactAt > 95) return reply.code(400).send({ error: "compactAt must be 60–95%" });
+      patch.compactAt = Math.round(b.compactAt);
+    }
+    const cur = config.get().modelSettings ?? {};
+    config.update({ modelSettings: { ...cur, [b.modelId]: { ...cur[b.modelId], ...patch } } });
+    return { ok: true, settings: config.get().modelSettings[b.modelId] };
+  });
+
+  // ---- Live context meter --------------------------------------------------
+  /** What the NEXT turn will send: system+tools estimate + history payload. */
+  const contextUsage = (sessionId: string) => {
+    const session = workspace.getSession(sessionId);
+    if (!session) return undefined;
+    const key = providers.activeId() === "local" ? db.getActiveModel()?.id : config.get().openrouter.model;
+    const s = (key ? config.get().modelSettings?.[key] : undefined) ?? {};
+    const contextSize = s.contextSize ?? defaultContextSize();
+    const msgs = session.messages.filter((m) => m.kind !== "note");
+    const summaryTokens = session.rollingSummary ? Math.ceil(session.rollingSummary.text.length / 4) : 0;
+    const historyTokens = needsCompaction(msgs)
+      ? estimateTokens(msgs.slice(-8)) + summaryTokens
+      : estimateTokens(msgs);
+    // Fixed prompt overhead: base system prompt (+ tool contract when live).
+    const systemTokens = 350 + (localMacActive() ? 450 : 0);
+    const used = historyTokens + systemTokens + 64; // + current-prompt margin
+    return {
+      usedTokens: used,
+      contextSize,
+      compactAt: s.compactAt ?? 80,
+      breakdown: {
+        systemTools: systemTokens + summaryTokens,
+        history: historyTokens - summaryTokens,
+        headroom: Math.max(0, contextSize - used),
+      },
+    };
+  };
+
+  app.get<{ Params: { sessionId: string } }>("/api/context/:sessionId", async (req, reply) => {
+    const usage = contextUsage(req.params.sessionId);
+    if (!usage) return reply.code(404).send({ error: "unknown session" });
+    return usage;
+  });
+
+  app.post<{ Params: { sessionId: string } }>("/api/context/:sessionId/compact", async (req, reply) => {
+    const session = workspace.getSession(req.params.sessionId);
+    if (!session) return reply.code(404).send({ error: "unknown session" });
+    const provider = providers.active();
+    if (!provider.isReady()) return reply.code(409).send({ error: provider.readyHint() ?? "provider not ready" });
+    const summary = await compactNow({
+      messages: session.messages,
+      provider,
+      cached: session.rollingSummary,
+      saveSummary: (s) => workspace.setRollingSummary(session.id, s),
+    });
+    return { ok: true, summarized: Boolean(summary), usage: contextUsage(session.id) };
   });
 
   app.post("/api/models/unload", async () => {

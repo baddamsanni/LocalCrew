@@ -42,6 +42,9 @@ export function App() {
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
   const [engineStatus, setEngineStatus] = useState<EngineStatus>("idle");
   const [ramStats, setRamStats] = useState<import("./types").HardwareStats | null>(null);
+  const [modelSettings, setModelSettings] = useState<Record<string, import("./types").ModelSettings>>({});
+  const [ctxUsage, setCtxUsage] = useState<import("./types").ContextUsage | null>(null);
+  const [compacting, setCompacting] = useState(false);
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
   const [connectors, setConnectors] = useState<ConnectorState | null>(null);
   const [connectorsRefreshKey, setConnectorsRefreshKey] = useState(0);
@@ -134,6 +137,7 @@ export function App() {
       api.chats().then((r) => setSessions(r.sessions)),
       api.tasks().then((r) => setTasks(r.tasks)),
       api.settings().then(setSettings),
+      api.modelSettings().then((r) => setModelSettings(r.settings)).catch(() => undefined),
       api.connectors().then(setConnectors).catch(() => undefined),
     ])
       .then(() => setEntered((e) => e ?? false))
@@ -154,6 +158,33 @@ export function App() {
     const t = setInterval(tick, 4000);
     return () => clearInterval(t);
   }, []);
+
+  // ---- Live context meter: poll while a session is open --------------------
+  const refreshCtx = useCallback(() => {
+    const sid = sessionRef.current;
+    if (!sid) {
+      setCtxUsage(null);
+      return;
+    }
+    void api.contextUsage(sid).then(setCtxUsage).catch(() => setCtxUsage(null));
+  }, []);
+
+  useEffect(() => {
+    refreshCtx();
+    const t = setInterval(refreshCtx, 5000);
+    return () => clearInterval(t);
+  }, [activeSessionId, refreshCtx]);
+
+  const compactCtx = useCallback(() => {
+    const sid = sessionRef.current;
+    if (!sid || compacting) return;
+    setCompacting(true);
+    void api
+      .compactContext(sid)
+      .then((r) => setCtxUsage(r.usage))
+      .catch(() => undefined)
+      .finally(() => setCompacting(false));
+  }, [compacting]);
 
   // ---- Global SSE bus -------------------------------------------------------
   useEffect(() => {
@@ -345,6 +376,7 @@ export function App() {
           runningRef.current = false;
           setRunning(false);
           setRunStatus(null);
+          refreshCtx();
         });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -403,6 +435,8 @@ export function App() {
       <Workspace
         hw={hw}
         ram={ramStats}
+        ctxUsage={ctxUsage}
+        compacting={compacting}
         providers={providers}
         sessions={sessions}
         activeSessionId={activeSessionId}
@@ -441,7 +475,18 @@ export function App() {
         onDownloadModel={(id) => void api.downloadModel(id)}
         onUnloadModel={() => void api.unloadModel()}
         onOpenSettings={() => setSettingsOpen(true)}
+        modelSettings={modelSettings}
+        onSaveModelSettings={(modelId, patch) =>
+          void api
+            .saveModelSettings(modelId, patch)
+            .then(() => api.modelSettings())
+            .then((r) => setModelSettings(r.settings))
+            .then(refreshCtx)
+            .catch(() => undefined)
+        }
+        onReloadModel={(id) => void api.switchModel(id, true)}
         onSend={send}
+        onCompact={compactCtx}
         onBackToOnboarding={() => setEntered(false)}
       />
       {settingsOpen && (

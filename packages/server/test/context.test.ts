@@ -1,5 +1,7 @@
+import os from "node:os";
 import { describe, expect, it, vi } from "vitest";
-import { CONTEXT_LIMITS, estimateTokens, needsCompaction, prepareContext } from "../src/context.js";
+import { CONTEXT_LIMITS, compactNow, estimateTokens, needsCompaction, prepareContext } from "../src/context.js";
+import { defaultContextSize } from "../src/engine.js";
 import type { LLMProvider } from "../src/providers/types.js";
 import type { SessionMessage } from "../src/workspace/store.js";
 
@@ -112,5 +114,46 @@ describe("context budget", () => {
     });
     expect(ctx.messages).toHaveLength(CONTEXT_LIMITS.tailKeep);
     expect(ctx.contextNote).toBeUndefined();
+  });
+
+  it("compactNow summarizes everything but the tail and persists the summary", async () => {
+    const p = provider();
+    const saved: any[] = [];
+    const summary = await compactNow({
+      messages: Array.from({ length: 12 }, (_, i) => mk(i)),
+      provider: p,
+      saveSummary: (s) => saved.push(s),
+    });
+    expect(p.calls).toHaveLength(1);
+    expect(summary?.upToSeq).toBe(7); // all but last 4 (keepTail default)
+    expect(saved).toEqual([{ text: "BRIEF", upToSeq: 7 }]);
+  });
+
+  it("compactNow folds new turns into a cached summary and skips short histories", async () => {
+    const p = provider();
+    const s = await compactNow({
+      messages: Array.from({ length: 8 }, (_, i) => mk(i)),
+      provider: p,
+      cached: { text: "OLD", upToSeq: 2 },
+    });
+    // older = all but last 4 (msgs 0..3); delta after upToSeq 2 = msg 3 only
+    const sent = p.calls[0].messages.at(-1).content;
+    expect(sent).toContain("OLD");
+    expect(sent).toContain("msg 3");
+    expect(sent).not.toContain("msg 4");
+    expect(s?.text).toBe("BRIEF");
+    expect(s?.upToSeq).toBe(3);
+
+    const p2 = provider();
+    const s2 = await compactNow({ messages: Array.from({ length: 4 }, (_, i) => mk(i)), provider: p2 });
+    expect(p2.calls).toHaveLength(0);
+    expect(s2).toBeUndefined();
+  });
+});
+
+describe("defaultContextSize", () => {
+  it("is RAM-aware: 16K on ≥16 GB machines, 8K below", () => {
+    const expected = os.totalmem() / 1024 ** 3 >= 16 ? 16384 : 8192;
+    expect(defaultContextSize()).toBe(expected);
   });
 });

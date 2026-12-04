@@ -1,3 +1,4 @@
+import type { ModelSettings } from "../config.js";
 import type { Engine } from "../engine.js";
 import { getModelById } from "../models.config.js";
 import type { LLMProvider, TurnOptions } from "./types.js";
@@ -10,6 +11,7 @@ export class LocalEngineProvider implements LLMProvider {
   constructor(
     private engine: Engine,
     private activeModelId: () => string | undefined,
+    private settings: () => ModelSettings = () => ({}),
   ) {}
 
   get modelName(): string {
@@ -26,12 +28,17 @@ export class LocalEngineProvider implements LLMProvider {
   }
 
   generateTurn(opts: TurnOptions): Promise<string> {
+    const s = this.settings();
     return this.engine.runAgentTurn({
       systemPrompt: opts.systemPrompt,
       messages: opts.messages,
       jsonSchema: opts.jsonSchema,
       onToken: opts.onToken,
-      maxTokens: opts.maxTokens,
+      // User sliders override orchestrator defaults when set.
+      maxTokens: s.maxTokens ?? opts.maxTokens,
+      contextSize: s.contextSize,
+      temperature: s.temperature,
+      compactAt: s.compactAt,
     });
   }
 }

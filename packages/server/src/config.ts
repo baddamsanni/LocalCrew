@@ -19,9 +19,20 @@ export const CLOUD_SERVICES: Record<CloudService, { label: string; baseUrl: stri
   custom: { label: "Custom", baseUrl: "" },
 };
 
+/** Per-model inference tunables — contextSize/maxTokens/temperature/compactAt%. */
+export interface ModelSettings {
+  contextSize?: number;
+  maxTokens?: number;
+  temperature?: number;
+  /** Auto-compact threshold as % of contextSize (default 80). */
+  compactAt?: number;
+}
+
 export interface AppConfig {
   /** Which brain the crew talks to. */
   provider: ProviderId;
+  /** Inference settings keyed by model id (or cloud model id string). */
+  modelSettings: Record<string, ModelSettings>;
   /** Hosted OpenAI-compatible provider config (internal id stays "openrouter"). */
   openrouter: {
     apiKey: string;
@@ -59,6 +70,7 @@ export interface AppConfig {
 
 export const DEFAULT_CONFIG: AppConfig = {
   provider: "local",
+  modelSettings: {},
   openrouter: {
     apiKey: "",
     service: "openrouter",

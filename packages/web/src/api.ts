@@ -35,8 +35,15 @@ export const api = {
   hardware: () => fetch("/api/hardware").then(json<HardwareResponse>),
   hardwareStats: () => fetch("/api/hardware/stats").then(json<import("./types").HardwareStats>),
   models: () => fetch("/api/models").then(json<{ selection: ModelSelection; cards: ModelCard[] }>),
+  modelSettings: () => fetch("/api/models/settings").then(json<{ settings: Record<string, import("./types").ModelSettings> }>),
+  saveModelSettings: (modelId: string, patch: import("./types").ModelSettings) =>
+    post<{ ok: boolean; settings: import("./types").ModelSettings }>("/api/models/settings", { modelId, ...patch }),
+  contextUsage: (sessionId: string) => fetch(`/api/context/${sessionId}`).then(json<import("./types").ContextUsage>),
+  compactContext: (sessionId: string) =>
+    post<{ ok: boolean; summarized: boolean; usage: import("./types").ContextUsage }>(`/api/context/${sessionId}/compact`, {}),
   downloadModel: (modelId: string) => post<{ ok: boolean }>("/api/models/download", { modelId }),
-  switchModel: (modelId: string) => post<{ ok: boolean; active: string }>("/api/models/switch", { modelId }),
+  switchModel: (modelId: string, force?: boolean) =>
+    post<{ ok: boolean; active: string }>("/api/models/switch", { modelId, force }),
   unloadModel: () => post<{ ok: boolean }>("/api/models/unload", {}),
 
   providers: () => fetch("/api/provider").then(json<{ active: ProviderId; providers: ProviderInfo[] }>),

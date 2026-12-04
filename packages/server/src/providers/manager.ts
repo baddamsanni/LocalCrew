@@ -23,8 +23,12 @@ export class ProviderManager {
     engine: Engine,
     activeModelId: () => string | undefined,
   ) {
-    this.local = new LocalEngineProvider(engine, activeModelId);
-    this.openrouter = new OpenRouterProvider(config.get().openrouter);
+    this.local = new LocalEngineProvider(engine, activeModelId, () =>
+      config.get().modelSettings?.[activeModelId() ?? ""] ?? {},
+    );
+    this.openrouter = new OpenRouterProvider(config.get().openrouter, () =>
+      config.get().modelSettings?.[config.get().openrouter.model] ?? {},
+    );
   }
 
   private cfg(): AppConfig {
@@ -33,7 +37,9 @@ export class ProviderManager {
 
   /** Refresh the OpenRouter provider after config changes. */
   private syncOpenRouter(): void {
-    this.openrouter = new OpenRouterProvider(this.cfg().openrouter);
+    this.openrouter = new OpenRouterProvider(this.cfg().openrouter, () =>
+      this.cfg().modelSettings?.[this.cfg().openrouter.model] ?? {},
+    );
   }
 
   activeId(): ProviderId {

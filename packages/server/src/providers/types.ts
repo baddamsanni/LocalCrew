@@ -12,6 +12,8 @@ export interface TurnOptions {
   onToken?: (text: string) => void;
   /** Soft cap on generated tokens. */
   maxTokens?: number;
+  /** Sampling temperature. */
+  temperature?: number;
 }
 
 /** One interchangeable "brain" for the crew: local GGUF or remote API. */

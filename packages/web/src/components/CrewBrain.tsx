@@ -1,4 +1,4 @@
-import { Brain, Check, ChevronDown, Cloud, Cpu, Download, Plus, Settings } from "lucide-react";
+import { Brain, Check, ChevronDown, Cloud, Cpu, Download, Plus, Settings, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatGb, formatSpeed } from "../api";
 import {
@@ -7,6 +7,7 @@ import {
   type DownloadProgress,
   type EngineStatus,
   type ModelCard,
+  type ModelSettings,
   type ProviderId,
   type ProviderInfo,
 } from "../types";
@@ -34,6 +35,116 @@ interface Props {
     openrouterModelAdd?: string;
   }) => void;
   onOpenSettings: () => void;
+  modelSettings: Record<string, ModelSettings>;
+  onSaveModelSettings: (modelId: string, patch: ModelSettings) => void;
+  onReloadModel: (id: string) => void;
+}
+
+const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072];
+const fmtCtx = (n: number) => (n >= 1024 ? `${n / 1024}K` : `${n}`);
+
+/** Inline slider row for the model parameters drawer. */
+function Slider(props: {
+  label: string;
+  value: string;
+  hint?: string;
+  min: number;
+  max: number;
+  step: number;
+  raw: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="px-1 py-1.5">
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-zinc-600 dark:text-zinc-300">{props.label}</span>
+        <span className="font-medium tabular-nums text-zinc-800 dark:text-zinc-100">{props.value}</span>
+      </div>
+      <input
+        type="range"
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        value={props.raw}
+        onChange={(e) => props.onChange(Number(e.target.value))}
+        className="mt-1 w-full accent-indigo-600"
+      />
+      {props.hint && <p className="text-[10px] text-zinc-400">{props.hint}</p>}
+    </div>
+  );
+}
+
+/** Gear ⚙ drawer — per-model inference sliders persisted to config.json. */
+function ModelParams(props: {
+  modelId: string;
+  /** Model is the currently loaded local GGUF. */
+  loaded: boolean;
+  settings: ModelSettings | undefined;
+  onSave: (patch: ModelSettings) => void;
+  onReload: () => void;
+}) {
+  const base = { contextSize: 16384, maxTokens: 2048, temperature: 0.7, compactAt: 80, ...props.settings };
+  const [d, setD] = useState(base);
+  useEffect(() => setD(base), [props.modelId, props.settings]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty =
+    d.contextSize !== base.contextSize ||
+    d.maxTokens !== base.maxTokens ||
+    d.temperature !== base.temperature ||
+    d.compactAt !== base.compactAt;
+  const ctxChanged = props.loaded && d.contextSize !== base.contextSize;
+  const kvGb = ((d.contextSize / 4096) * 0.1).toFixed(1);
+  return (
+    <div className="mx-1 mb-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 dark:border-zinc-700 dark:bg-zinc-800/60">
+      <Slider
+        label="Context window"
+        value={`${fmtCtx(d.contextSize)} tokens`}
+        hint={`~${kvGb} GB KV cache`}
+        min={0}
+        max={CTX_STEPS.length - 1}
+        step={1}
+        raw={CTX_STEPS.indexOf(d.contextSize)}
+        onChange={(i) => setD({ ...d, contextSize: CTX_STEPS[i] })}
+      />
+      <Slider
+        label="Max response tokens"
+        value={`${d.maxTokens}`}
+        min={512}
+        max={8192}
+        step={256}
+        raw={d.maxTokens}
+        onChange={(v) => setD({ ...d, maxTokens: v })}
+      />
+      <Slider
+        label="Temperature"
+        value={d.temperature.toFixed(2)}
+        min={0}
+        max={1.5}
+        step={0.05}
+        raw={d.temperature}
+        onChange={(v) => setD({ ...d, temperature: v })}
+      />
+      <Slider
+        label="Auto-compact context at"
+        value={`${d.compactAt}%`}
+        hint="Older turns are trimmed/summarized past this fill level"
+        min={60}
+        max={95}
+        step={5}
+        raw={d.compactAt}
+        onChange={(v) => setD({ ...d, compactAt: v })}
+      />
+      <button
+        disabled={!dirty}
+        onClick={() => {
+          props.onSave(d);
+          if (ctxChanged) props.onReload();
+        }}
+        className="mb-1 mt-1 w-full rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+      >
+        {ctxChanged ? "Apply & Reload Model" : "Apply"}
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -46,6 +157,7 @@ export function CrewBrain(props: Props) {
   const [seg, setSeg] = useState<"local" | "cloud">(active?.id === "local" ? "local" : "cloud");
   const [adding, setAdding] = useState(false);
   const [newModel, setNewModel] = useState("");
+  const [paramsFor, setParamsFor] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const busy = props.engineStatus === "loading" || props.engineStatus === "preparing";
 
@@ -117,10 +229,8 @@ export function CrewBrain(props: Props) {
                 const dl = props.progress[card.id];
                 const loaded = card.active;
                 return (
-                  <div
-                    key={card.id}
-                    className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
-                  >
+                  <div key={card.id}>
+                    <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium">{card.name}</span>
@@ -143,27 +253,50 @@ export function CrewBrain(props: Props) {
                         </span>
                       )}
                     </div>
-                    {card.downloaded ? (
-                      <button
-                        onClick={() => {
-                          if (!loaded) props.onSwitchModel(card.id);
-                          props.onSelectProvider("local");
-                        }}
-                        disabled={busy || (loaded && active?.id === "local")}
-                        className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        {loaded ? (active?.id === "local" ? "In use" : "Use") : "Load"}
-                      </button>
-                    ) : (
-                      card.allowed &&
-                      !dl && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {card.downloaded && (
                         <button
-                          onClick={() => props.onDownloadModel(card.id)}
-                          className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                          onClick={() => setParamsFor((p) => (p === card.id ? null : card.id))}
+                          className={`rounded-md p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 ${
+                            paramsFor === card.id ? "text-indigo-500" : "text-zinc-400"
+                          }`}
+                          title="Model parameters"
                         >
-                          <Download size={12} /> Get
+                          <SlidersHorizontal size={13} />
                         </button>
-                      )
+                      )}
+                      {card.downloaded ? (
+                        <button
+                          onClick={() => {
+                            if (!loaded) props.onSwitchModel(card.id);
+                            props.onSelectProvider("local");
+                          }}
+                          disabled={busy || (loaded && active?.id === "local")}
+                          className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          {loaded ? (active?.id === "local" ? "In use" : "Use") : "Load"}
+                        </button>
+                      ) : (
+                        card.allowed &&
+                        !dl && (
+                          <button
+                            onClick={() => props.onDownloadModel(card.id)}
+                            className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                          >
+                            <Download size={12} /> Get
+                          </button>
+                        )
+                      )}
+                    </div>
+                    </div>
+                    {paramsFor === card.id && (
+                      <ModelParams
+                        modelId={card.id}
+                        loaded={loaded}
+                        settings={props.modelSettings[card.id]}
+                        onSave={(patch) => props.onSaveModelSettings(card.id, patch)}
+                        onReload={() => props.onReloadModel(card.id)}
+                      />
                     )}
                   </div>
                 );
@@ -235,18 +368,40 @@ export function CrewBrain(props: Props) {
                 </form>
               )}
               {props.cloud.models.map((m) => (
-                <button
-                  key={m}
-                  onClick={() => pickCloudModel(m)}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60 ${
-                    m === props.cloud.model && active?.id === "openrouter" ? "bg-indigo-50 dark:bg-indigo-500/10" : ""
-                  }`}
-                >
-                  <span className="truncate">{m}</span>
-                  {m === props.cloud.model && active?.id === "openrouter" && (
-                    <Check size={14} className="shrink-0 text-indigo-500" />
+                <div key={m}>
+                  <div
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60 ${
+                      m === props.cloud.model && active?.id === "openrouter" ? "bg-indigo-50 dark:bg-indigo-500/10" : ""
+                    }`}
+                  >
+                    <button onClick={() => pickCloudModel(m)} className="min-w-0 flex-1 truncate text-left">
+                      {m}
+                    </button>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {m === props.cloud.model && active?.id === "openrouter" && (
+                        <Check size={14} className="shrink-0 text-indigo-500" />
+                      )}
+                      <button
+                        onClick={() => setParamsFor((p) => (p === m ? null : m))}
+                        className={`rounded-md p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 ${
+                          paramsFor === m ? "text-indigo-500" : "text-zinc-400"
+                        }`}
+                        title="Model parameters"
+                      >
+                        <SlidersHorizontal size={13} />
+                      </button>
+                    </span>
+                  </div>
+                  {paramsFor === m && (
+                    <ModelParams
+                      modelId={m}
+                      loaded={false}
+                      settings={props.modelSettings[m]}
+                      onSave={(patch) => props.onSaveModelSettings(m, patch)}
+                      onReload={() => undefined}
+                    />
                   )}
-                </button>
+                </div>
               ))}
               {!props.cloud.hasKey && (
                 <p className="px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400">
