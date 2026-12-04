@@ -76,40 +76,50 @@ export function App() {
   }, []);
 
   // ---- Live feed helpers --------------------------------------------------
+  // Maps agent name → the live bubble's messageId for the CURRENT run only.
+  // Reset per send() so a new turn can never mutate a previous turn's bubble.
+  const liveMapRef = useRef<Map<ChatAgent, string>>(new Map());
+
   const updateLiveAgent = (
     agent: ChatAgent,
     fn: (item: Extract<FeedItem, { kind: "agent" }>) => Extract<FeedItem, { kind: "agent" }>,
   ) => {
     setFeed((items) => {
-      for (let i = items.length - 1; i >= 0; i--) {
-        const it = items[i];
-        if (it?.kind === "agent" && it.agent === agent && !it.persisted) {
-          const next = [...items];
-          next[i] = fn(it);
-          return next;
-        }
+      const wanted = liveMapRef.current.get(agent);
+      const i = items.findIndex((it) => it.kind === "agent" && it.agent === agent && it.id === wanted);
+      if (i !== -1) {
+        const next = [...items];
+        next[i] = fn(items[i] as Extract<FeedItem, { kind: "agent" }>);
+        return next;
       }
-      return [...items, fn({ kind: "agent", agent, text: "", status: "thinking", ts: now(), seq: nextSeq() })];
+      const id = crypto.randomUUID();
+      liveMapRef.current.set(agent, id);
+      return [...items, fn({ kind: "agent", id, agent, text: "", status: "thinking", ts: now(), seq: nextSeq() })];
     });
   };
 
   const mergePersistedMessage = useCallback(
-    (m: { agent: string; content: string; createdAt: string; sessionId?: string }) => {
+    (m: { agent: string; content: string; createdAt: string; sessionId?: string; messageId?: string }) => {
       // Ignore persisted messages belonging to a different chat session.
       if (m.sessionId && m.sessionId !== sessionRef.current) return;
       const agent = toChatAgent(m.agent);
       setFeed((items) => {
-        // Dedupe: the same persisted message can also arrive via run:done.
+        // Dedupe by message id first, then by identical text (legacy events).
+        if (m.messageId && items.some((it) => it.kind === "agent" && it.id === m.messageId)) return items;
         if (items.some((it) => it.kind === "agent" && it.agent === agent && it.text === m.content)) return items;
-        for (let i = items.length - 1; i >= 0; i--) {
-          const it = items[i];
-          if (it?.kind === "agent" && it.agent === agent && !it.persisted) {
-            const next = [...items];
-            next[i] = { ...it, text: m.content, status: "done", persisted: true };
-            return next;
-          }
+        // Match the live bubble for this run by its tracked id — never by position.
+        const wanted = liveMapRef.current.get(agent);
+        const i = items.findIndex((it) => it.kind === "agent" && it.agent === agent && it.id === wanted);
+        if (i !== -1) {
+          const it = items[i] as Extract<FeedItem, { kind: "agent" }>;
+          const next = [...items];
+          next[i] = { ...it, id: m.messageId ?? it.id, text: m.content, status: "done", persisted: true };
+          return next;
         }
-        return [...items, { kind: "agent", agent, text: m.content, status: "done", persisted: true, ts: m.createdAt, seq: nextSeq() }];
+        return [
+          ...items,
+          { kind: "agent", id: m.messageId, agent, text: m.content, status: "done", persisted: true, ts: m.createdAt, seq: nextSeq() },
+        ];
       });
     },
     [],
@@ -231,8 +241,8 @@ export function App() {
         if (m.kind === "note") {
           return { kind: "note", title: m.content.replace(/^Note saved: /, ""), file: m.noteFile ?? "", ts: m.ts, seq };
         }
-        if (m.role === "user") return { kind: "user", text: m.content, ts: m.ts, seq };
-        return { kind: "agent", agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts, seq };
+        if (m.role === "user") return { kind: "user", id: m.id, text: m.content, ts: m.ts, seq };
+        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts, seq };
       }),
     );
     const arts = session.artifacts ?? [];
@@ -256,7 +266,17 @@ export function App() {
       const lockedMode = mode;
       sessionRef.current = lockedSession;
       runningRef.current = true;
-      setFeed((f) => [...f, { kind: "user", text: prompt, ts: now(), seq: nextSeq() }]);
+      // Fresh id map for this run — tokens/persisted merges can only ever hit
+      // this turn's bubble, never a previous one.
+      liveMapRef.current = new Map();
+      const userMessageId = crypto.randomUUID();
+      const assistantMessageId = crypto.randomUUID();
+      liveMapRef.current.set("assistant", assistantMessageId);
+      setFeed((f) => [
+        ...f,
+        { kind: "user", id: userMessageId, text: prompt, ts: now(), seq: nextSeq() },
+        { kind: "agent", id: assistantMessageId, agent: "assistant", text: "", status: "thinking", ts: now(), seq: nextSeq() },
+      ]);
       setRunning(true);
       setRunStatus(null);
       if (lockedMode === "builder") setSubagents([]);

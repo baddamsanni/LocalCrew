@@ -36,6 +36,8 @@ export interface ConnectorStatePayload {
 
 export interface AgentMessagePayload {
   id: number;
+  /** Unique id of the persisted workspace chat message (same turn, other table). */
+  messageId?: string;
   taskId: number | null;
   /** Chat session this message belongs to — lets clients ignore other sessions' events. */
   sessionId?: string;

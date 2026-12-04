@@ -64,6 +64,8 @@ export type ChatAgent = "assistant" | "builder" | "system";
 
 export interface AgentMessage {
   id: number;
+  /** Unique id of the persisted workspace chat message (same turn). */
+  messageId?: string;
   taskId: number | null;
   sessionId?: string;
   agent: ChatAgent | "coordinator" | "strategist";
@@ -83,6 +85,8 @@ export interface ChatSessionMeta {
 }
 
 export interface SessionMessage {
+  /** Unique message id — matches live bubbles to persisted turns. */
+  id?: string;
   role: "user" | "assistant";
   agent?: ChatAgent;
   content: string;
@@ -220,6 +224,6 @@ export interface SubagentState {
 
 /** Items rendered in the chat feed. `seq` is the monotonic render order. */
 export type FeedItem =
-  | { kind: "user"; text: string; ts: string; seq: number }
-  | { kind: "agent"; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string; seq: number }
+  | { kind: "user"; id?: string; text: string; ts: string; seq: number }
+  | { kind: "agent"; id?: string; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string; seq: number }
   | { kind: "note"; title: string; file: string; ts: string; seq: number };

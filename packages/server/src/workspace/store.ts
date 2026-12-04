@@ -6,6 +6,8 @@ import type { SubagentArtifact } from "../orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "../orchestrator/prompts.js";
 
 export interface SessionMessage {
+  /** Unique message id — lets clients update exactly this turn's bubble. */
+  id?: string;
   role: "user" | "assistant";
   agent?: ChatAgent;
   content: string;

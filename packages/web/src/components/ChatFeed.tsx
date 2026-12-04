@@ -62,9 +62,12 @@ export function ChatFeed({
     <div ref={ref} className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
         {ordered.map((item, i) => {
+          // Stable key: unique message id when present (index fallback for
+          // legacy loaded messages) — prunes/edits can never shift bubbles.
+          const key = (item.kind === "agent" || item.kind === "user" ? item.id : undefined) ?? i;
           if (item.kind === "user") {
             return (
-              <div key={i} className="flex justify-end">
+              <div key={key} className="flex justify-end">
                 <div className="max-w-2xl whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-100 px-4 py-2.5 text-sm dark:bg-zinc-800">
                   {item.text}
                 </div>
@@ -73,7 +76,7 @@ export function ChatFeed({
           }
           if (item.kind === "note") {
             return (
-              <div key={i} className="flex justify-center">
+              <div key={key} className="flex justify-center">
                 <div className="flex items-center gap-2 rounded-full border border-emerald-300/60 bg-emerald-50 px-3.5 py-1.5 text-xs text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
                   <FileCheck size={13} />
                   Note saved to workspace: <span className="font-medium">{item.title}</span>
@@ -82,7 +85,7 @@ export function ChatFeed({
               </div>
             );
           }
-          return <AgentBubble key={i} item={item} />;
+          return <AgentBubble key={key} item={item} />;
         })}
         {runStatus && (
           <div className="flex justify-center">

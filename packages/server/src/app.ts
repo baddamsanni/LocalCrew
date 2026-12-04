@@ -173,8 +173,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       tools: localMacActive() ? macTools : undefined,
       recordAssistant: (content) => {
         const msg = db.addAgentMessage(null, "assistant", content);
-        emitEvent({ type: "agent:message", message: { ...msg, sessionId: session!.id } });
+        const messageId = crypto.randomUUID();
+        emitEvent({ type: "agent:message", message: { ...msg, messageId, sessionId: session!.id } });
         session = workspace.appendMessage(session!.id, {
+          id: messageId,
           role: "assistant",
           agent: "assistant",
           content,
@@ -486,8 +488,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
 
     const say = (agent: ChatAgent, content: string) => {
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
-      emitEvent({ type: "agent:message", message: { ...msg, sessionId: session!.id } });
+      const messageId = crypto.randomUUID();
+      emitEvent({ type: "agent:message", message: { ...msg, messageId, sessionId: session!.id } });
       workspace.appendMessage(session!.id, {
+        id: messageId,
         role: "assistant",
         agent,
         content,
@@ -496,7 +500,12 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       } satisfies SessionMessage);
     };
 
-    workspace.appendMessage(session.id, { role: "user", content: prompt, ts: new Date().toISOString() });
+    workspace.appendMessage(session.id, {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: prompt,
+      ts: new Date().toISOString(),
+    });
 
     reply.raw.writeHead(200, SSE_HEADERS);
     // Buffer the crew's run:done so we can attach noteFile before sending one
