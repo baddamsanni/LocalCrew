@@ -22,7 +22,7 @@ function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
           {item.status !== "done" && (
             <span className="flex items-center gap-1 text-xs text-zinc-400 dark:text-zinc-500">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
-              {item.status === "thinking" ? "thinking…" : "writing…"}
+              {item.activity ?? (item.status === "thinking" ? "thinking…" : "writing…")}
             </span>
           )}
         </div>
@@ -51,8 +51,17 @@ export function ChatFeed({
   runStatus?: string | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Stick to the bottom only while the user hasn't scrolled up to read history.
+  const pinnedRef = useRef(true);
+  const lastUserSeqRef = useRef(-1);
   useEffect(() => {
-    ref.current?.scrollTo({ top: ref.current.scrollHeight });
+    // A new user message re-pins — the user just engaged, so snap to bottom.
+    const lastUser = items.findLast((it) => it.kind === "user");
+    if (lastUser && lastUser.seq !== lastUserSeqRef.current) {
+      lastUserSeqRef.current = lastUser.seq;
+      pinnedRef.current = true;
+    }
+    if (pinnedRef.current) ref.current?.scrollTo({ top: ref.current.scrollHeight });
   }, [items, runStatus]);
 
   // Order strictly by the monotonic sequence index — never by clocks.
@@ -63,7 +72,14 @@ export function ChatFeed({
   }
 
   return (
-    <div ref={ref} className="flex-1 overflow-y-auto">
+    <div
+      ref={ref}
+      className="flex-1 overflow-y-auto"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }}
+    >
       <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
         {ordered.map((item, i) => {
           // Stable key: unique message id when present (index fallback for

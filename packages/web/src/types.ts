@@ -252,5 +252,16 @@ export interface SubagentState {
 /** Items rendered in the chat feed. `seq` is the monotonic render order. */
 export type FeedItem =
   | { kind: "user"; id?: string; text: string; ts: string; seq: number }
-  | { kind: "agent"; id?: string; agent: ChatAgent; text: string; status: "thinking" | "writing" | "done"; persisted?: boolean; ts: string; seq: number }
+  | {
+      kind: "agent";
+      id?: string;
+      agent: ChatAgent;
+      text: string;
+      status: "thinking" | "writing" | "done";
+      /** Live step label from run:status events ("Scanning ~/Downloads…"). */
+      activity?: string;
+      persisted?: boolean;
+      ts: string;
+      seq: number;
+    }
   | { kind: "note"; title: string; file: string; ts: string; seq: number };

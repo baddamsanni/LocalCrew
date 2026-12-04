@@ -117,7 +117,7 @@ export function App() {
         if (i !== -1) {
           const it = items[i] as Extract<FeedItem, { kind: "agent" }>;
           const next = [...items];
-          next[i] = { ...it, id: m.messageId ?? it.id, text: m.content, status: "done", persisted: true };
+          next[i] = { ...it, id: m.messageId ?? it.id, text: m.content, status: "done", activity: undefined, persisted: true };
           return next;
         }
         return [
@@ -330,9 +330,14 @@ export function App() {
             break;
           case "run:status":
             setRunStatus(evt.label);
+            updateLiveAgent("assistant", (it) => ({ ...it, activity: evt.label }));
             break;
           case "agent:status":
-            updateLiveAgent(evt.agent, (it) => ({ ...it, status: evt.status }));
+            updateLiveAgent(evt.agent, (it) => ({
+              ...it,
+              status: evt.status,
+              ...(evt.status === "done" ? { activity: undefined } : {}),
+            }));
             break;
           case "agent:token":
             updateLiveAgent(evt.agent, (it) => ({ ...it, status: "writing", text: it.text + evt.text }));

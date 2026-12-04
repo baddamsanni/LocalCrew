@@ -348,8 +348,8 @@ describe("runChat — Local Mac prefetch router", () => {
     expect(userMsg).toContain("a.txt");
     // Status pills show the scan happened.
     const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
-    expect(labels.some((l) => l.includes("list_or_count_files"))).toBe(true);
-    expect(labels.some((l) => l.includes("Used Local Mac"))).toBe(true);
+    expect(labels.some((l) => l.includes("Scanning"))).toBe(true);
+    expect(labels.some((l) => l.includes("Used"))).toBe(true);
   });
 
   it("runs search_local_files too for 'find my X' queries", async () => {
@@ -438,6 +438,104 @@ describe("runChat — system stats prefetch", () => {
     expect(userMsg).toContain('"usedRamGb"');
     expect(userMsg).toContain('"topApps"');
     const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
-    expect(labels.some((l) => l.includes("get_system_ram_and_top_apps"))).toBe(true);
+    expect(labels.some((l) => l.includes("system memory"))).toBe(true);
+  });
+});
+
+describe("runChat — live token streaming in the tool loop", () => {
+  /** Emits canned chunk arrays, one per generateTurn call. */
+  class StreamProvider implements LLMProvider {
+    callsSeen: TurnOptions[] = [];
+    constructor(private rounds: string[][]) {}
+    id = "local" as const;
+    label = "Fake";
+    modelName = "fake";
+    isReady = () => true;
+    readyHint = () => undefined;
+    async generateTurn(o: TurnOptions): Promise<string> {
+      this.callsSeen.push(o);
+      const chunks = this.rounds.shift() ?? ["(empty)"];
+      let out = "";
+      for (const c of chunks) {
+        out += c;
+        o.onToken?.(c);
+      }
+      return out;
+    }
+  }
+
+  const stubTools = () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    return {
+      calls,
+      execute: async (c: { name: string; args: Record<string, unknown> }) => {
+        calls.push(c);
+        return { ok: true, result: "TOOL DATA" };
+      },
+      describeForPrompt: () => "\ntools active",
+    };
+  };
+
+  const runWith = (provider: LLMProvider, tools: ReturnType<typeof stubTools>) => {
+    const events: CrewEvent[] = [];
+    const run = runChat({
+      sessionId: "s1",
+      prompt: "what files do I have?",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    return { events, run };
+  };
+
+  it("streams tokens incrementally — never one end-of-turn dump", async () => {
+    const tools = stubTools();
+    const { events, run } = runWith(
+      new StreamProvider([["Here ", "are ", "your ", "results ", "now."]]),
+      tools,
+    );
+    await run;
+    const toks = events.filter((e) => e.type === "agent:token").map((e) => (e as { text: string }).text);
+    expect(toks.length).toBeGreaterThan(1); // many small deltas, not one dump
+    expect(toks.join("")).toBe("Here are your results now.");
+  });
+
+  it("streams the pre-marker preface live and never leaks <<tool: markup", async () => {
+    const tools = stubTools();
+    const { events, run } = runWith(
+      new StreamProvider([
+        // Marker split across chunk boundaries.
+        ["Let me check ", "your files.", " <<to", "ol:list_or_count_files {}", ">>"],
+        ["Here ", "are ", "real counts."],
+      ]),
+      tools,
+    );
+    await run;
+    const toks = events.filter((e) => e.type === "agent:token").map((e) => (e as { text: string }).text);
+    const joined = toks.join("");
+    expect(joined).toContain("Let me check your files.");
+    expect(joined).toContain("Here are real counts.");
+    expect(joined).not.toContain("<<");
+    expect(joined).not.toContain("tool:");
+    expect(joined).not.toContain("TOOL DATA");
+    expect(tools.calls.map((c) => c.name)).toEqual(["list_or_count_files"]);
+  });
+
+  it("cuts the tail at a truncated marker that never closes", async () => {
+    const tools = stubTools();
+    const { events, run } = runWith(
+      new StreamProvider([["All good", " — done. <<tool:broken"]]),
+      tools,
+    );
+    await run;
+    const joined = events
+      .filter((e) => e.type === "agent:token")
+      .map((e) => (e as { text: string }).text)
+      .join("");
+    expect(joined).toContain("All good");
+    expect(joined).not.toContain("<<");
   });
 });

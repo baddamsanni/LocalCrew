@@ -43,9 +43,10 @@ export interface BuildResult {
 }
 
 const SSE_HEADERS = {
-  "content-type": "text/event-stream",
-  "cache-control": "no-cache",
+  "content-type": "text/event-stream; charset=utf-8",
+  "cache-control": "no-cache, no-transform",
   connection: "keep-alive",
+  "x-accel-buffering": "no",
   "access-control-allow-origin": "*",
 };
 
@@ -659,7 +660,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     let pendingDone: CrewEvent | undefined;
     const write = (evt: CrewEvent) => {
       if (evt.type === "run:done") pendingDone = evt;
-      else reply.raw.write(`data: ${JSON.stringify(evt)}\n\n`);
+      else reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
     };
 
     const ctx = await prepareContext({

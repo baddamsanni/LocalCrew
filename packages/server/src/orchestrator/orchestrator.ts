@@ -284,7 +284,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
           "Answer from this data directly — never say you cannot browse the internet.]",
       ];
       for (const url of urls) {
-        emit({ type: "run:status", runId, label: `Web Browser → scrape_webpage` });
+        emit({ type: "run:status", runId, label: `Fetching & parsing ${(() => { try { return new URL(url).hostname; } catch { return url; } })()}…` });
         const r = await opts.web.scrape(url);
         if (r.ok) {
           try {
@@ -310,7 +310,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       `Approved folders: ${allowed.join(", ")}`,
     ];
     const dir = mentionedDir(opts.prompt, allowed);
-    emit({ type: "run:status", runId, label: "Local Mac → list_or_count_files" });
+    emit({ type: "run:status", runId, label: dir ? `Scanning ${path.basename(dir)}…` : "Scanning approved folders…" });
     const snap = await opts.tools.execute({
       name: "list_or_count_files",
       args: dir ? { directory: dir } : {},
@@ -319,14 +319,14 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
     const term = extractSearchTerm(opts.prompt);
     if (term) {
-      emit({ type: "run:status", runId, label: "Local Mac → search_local_files" });
+      emit({ type: "run:status", runId, label: `Searching for "${term}"…` });
       const hits = await opts.tools.execute({ name: "search_local_files", args: { query: term } });
       lines.push(`\nSearch "${term}":\n${hits.ok ? hits.result : `ERROR: ${hits.error}`}`);
     }
     emit({ type: "run:status", runId, label: "Used Local Mac: scanned approved folders" });
     promptText = `${opts.prompt}\n\n${lines.join("\n")}`;
   } else if (opts.tools?.allowedDirs && isSystemQuery(opts.prompt)) {
-    emit({ type: "run:status", runId, label: "Local Mac → get_system_ram_and_top_apps" });
+    emit({ type: "run:status", runId, label: "Reading system memory & top apps…" });
     const stats = await opts.tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 10 } });
     promptText =
       `${opts.prompt}\n\n[Local Mac Connector is ACTIVE — real system stats below. ` +
@@ -367,11 +367,41 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     return out;
   };
 
+  /** Human-facing labels for tool steps (live activity pill). */
+  const toolLabel = (call: ToolCall): string => {
+    const a = call.args;
+    const base = (p: unknown) => path.basename(String(p ?? "").replace(/\/$/, "")) || String(p ?? "");
+    switch (call.name) {
+      case "list_or_count_files":
+        return `Scanning ${a.directory ? base(a.directory) : "approved folders"}…`;
+      case "search_local_files":
+        return `Searching for "${String(a.query ?? "")}"…`;
+      case "read_local_file":
+      case "read_word_doc":
+        return `Reading ${base(a.path)}…`;
+      case "edit_word_doc":
+        return `Editing ${base(a.path)}…`;
+      case "send_file_to_telegram":
+        return `Sending ${base(a.path)} to Telegram…`;
+      case "get_system_ram_and_top_apps":
+        return "Reading system memory & top apps…";
+      case "scrape_webpage":
+        return `Fetching & parsing ${(() => { try { return new URL(String(a.url)).hostname; } catch { return "page"; } })()}…`;
+      case "scrape_multiple_urls":
+        return `Fetching ${Array.isArray(a.urls) ? a.urls.length : "?"} pages…`;
+      default:
+        return `Running ${call.name}…`;
+    }
+  };
+
   /**
-   * ReAct tool loop for a Local-Mac-enabled turn. Each round is buffered so
-   * <<tool:…>> markers never stream into the chat; real fs results are fed
-   * back until the model answers cleanly (≤4 rounds).
+   * ReAct tool loop for a connector-enabled turn. Tokens stream live — the
+   * last `MARK.length` chars are withheld so a `<<tool:` marker prefix split
+   * across chunks can never leak into the chat. Once a marker starts, the
+   * rest of that round stays hidden; real tool results are fed back until
+   * the model answers cleanly (≤4 rounds).
    */
+  const MARK = "<<tool:";
   const toolTurn = async (
     agent: Exclude<ChatAgent, "system">,
     systemPrompt: string,
@@ -382,30 +412,57 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     const msgs = [...messages];
     const used: string[] = [];
     let lastText = "";
+    let streamedAny = false;
     for (let round = 0; round < 4; round++) {
-      let acc = "";
+      let raw = "";
+      let flushed = 0; // chars of `raw` already emitted to the user
+      let wrote = false;
       const text = await provider.generateTurn({
         systemPrompt,
         messages: msgs,
         maxTokens,
         onToken: (t) => {
-          acc += t;
+          raw += t;
+          const markIdx = raw.indexOf(MARK, flushed);
+          // Emit up to the marker (or to len-MARK so a split marker stays held).
+          const safeEnd = markIdx === -1 ? Math.max(flushed, raw.length - MARK.length) : markIdx;
+          if (safeEnd > flushed) {
+            if (!wrote) {
+              wrote = true;
+              emit({ type: "agent:status", runId, agent, status: "writing" });
+            }
+            const delta = raw.slice(flushed, safeEnd);
+            flushed = safeEnd;
+            if (delta.trim() !== "" || streamedAny) {
+              streamedAny = true;
+              emit({ type: "agent:token", runId, agent, text: delta });
+            }
+          }
         },
       });
-      lastText = acc || text;
+      lastText = raw || text;
       const calls = parseToolCalls(lastText);
       const visible = stripToolMarkers(lastText);
       if (calls.length === 0) {
-        if (visible) emit({ type: "agent:token", runId, agent, text: visible });
+        // No complete marker this round — flush the withheld tail, cut at any
+        // truncated `<<tool:` prefix so a malformed marker can't leak.
+        let tail = raw.slice(flushed);
+        const cut = tail.indexOf(MARK);
+        if (cut !== -1) tail = tail.slice(0, cut);
+        if (tail) {
+          emit({ type: "agent:token", runId, agent, text: tail });
+          streamedAny = true;
+        }
+        if (!streamedAny && visible) emit({ type: "agent:token", runId, agent, text: visible });
         emit({ type: "agent:status", runId, agent, status: "done" });
-        if (used.length) emit({ type: "run:status", runId, label: `Used Local Mac: ${[...new Set(used)].join(", ")}` });
+        if (used.length) emit({ type: "run:status", runId, label: `Used tools: ${[...new Set(used)].join(", ")}` });
         recordMessage(agent, visible);
         return visible;
       }
       msgs.push({ role: "assistant", content: lastText });
       const results: string[] = [];
       for (const call of calls) {
-        emit({ type: "run:status", runId, label: `Local Mac → ${call.name}` });
+        emit({ type: "run:status", runId, label: toolLabel(call) });
         used.push(call.name);
         const r = await opts.tools!.execute(call);
         results.push(`<tool_result name="${call.name}">${r.ok ? r.result : `ERROR: ${r.error}`}</tool_result>`);
@@ -414,7 +471,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       if (visible) msgs.push({ role: "user", content: `(your visible preface was: "${visible.slice(0, 200)}")` });
     }
     emit({ type: "agent:status", runId, agent, status: "done" });
-    if (used.length) emit({ type: "run:status", runId, label: `Used Local Mac: ${[...new Set(used)].join(", ")}` });
+    if (used.length) emit({ type: "run:status", runId, label: `Used tools: ${[...new Set(used)].join(", ")}` });
     const out = stripToolMarkers(lastText);
     if (out) emit({ type: "agent:token", runId, agent, text: out });
     recordMessage(agent, out);
