@@ -202,3 +202,82 @@ describe("runChat — empty sub-agent output", () => {
     expect(events.some((e) => e.type === "subagent_done" && (e as { subagent: string }).subagent === "executor")).toBe(false);
   });
 });
+
+describe("runChat — Local Mac tool loop", () => {
+  /** Provider that emits a tool call on round 1, then answers with the data. */
+  class ToolProvider implements LLMProvider {
+    id = "local" as const;
+    label = "Tool";
+    modelName = "tool-model";
+    isReady = () => true;
+    readyHint = () => undefined;
+    callsSeen: TurnOptions[] = [];
+    dir = "~/approved";
+    async generateTurn(opts: TurnOptions): Promise<string> {
+      this.callsSeen.push(opts);
+      const last = opts.messages.at(-1)?.content ?? "";
+      if (last.includes("Tool results:")) {
+        return "You have 2 files in your approved folder: a.txt and b.txt.";
+      }
+      return `<<tool:list_or_count_files {"directory":${JSON.stringify(this.dir)}}>>`;
+    }
+  }
+
+  it("executes real tools, feeds results back, and shows Used Local Mac pill", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { LocalMacTools } = await import("../src/connectors/localMac.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lc-tools-"));
+    fs.writeFileSync(path.join(dir, "a.txt"), "aaa");
+    fs.writeFileSync(path.join(dir, "b.txt"), "bbb");
+    const tools = new LocalMacTools({ allowedPaths: () => [dir], isLocalBrain: () => true });
+
+    const events: CrewEvent[] = [];
+    const messages: Array<{ agent: string; content: string }> = [];
+    const provider = new ToolProvider();
+    provider.dir = dir;
+    const result = await runChat({
+      sessionId: "s1",
+      prompt: "how many files do I have?",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: (e) => events.push(e),
+      recordMessage: (agent, content) => messages.push({ agent, content }),
+    });
+
+    // Two provider calls: tool call round + answer round.
+    expect(provider.callsSeen).toHaveLength(2);
+    // Round 2 received the real fs result.
+    const fedBack = provider.callsSeen[1].messages.at(-1)!.content;
+    expect(fedBack).toContain("tool_result");
+    expect(fedBack).toContain("totalFiles: 2");
+    // Final recorded answer uses the real data.
+    expect(result.final).toContain("2 files");
+    expect(messages).toEqual([{ agent: "assistant", content: result.final }]);
+    // The Used Local Mac status pill fired.
+    const statuses = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(statuses.some((l) => l.includes("Used Local Mac"))).toBe(true);
+  });
+
+  it("never exposes tools or runs the loop when tools are absent", async () => {
+    const provider = new ToolProvider(); // emits a tool marker anyway
+    const events: CrewEvent[] = [];
+    const messages: Array<{ agent: string; content: string }> = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "how many files do I have?",
+      mode: "qa",
+      history: [],
+      provider,
+      emit: (e) => events.push(e),
+      recordMessage: (agent, content) => messages.push({ agent, content }),
+    });
+    // One call only — marker text is NOT executed, loop never ran.
+    expect(provider.callsSeen).toHaveLength(1);
+    // And the system prompt carried the honest "no file access" clause.
+    expect(provider.callsSeen[0].systemPrompt).toContain("no tool execution");
+  });
+});

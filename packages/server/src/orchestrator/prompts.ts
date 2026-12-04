@@ -14,20 +14,25 @@ export type ChatAgent = "assistant" | "builder" | "system";
  */
 const HONESTY_RULE =
   " Be strictly honest: you have no tool execution, file access, or runtime — never claim you ran tools, " +
-  "edited files, ran tests, or deployed anything. If asked what you can do, describe what localcrew actually " +
+  "edited files, ran tests, or deployed anything. If asked to look at local files, say local file access " +
+  "is disabled — the user can unlock it by connecting the Local Mac connector while a local model is the " +
+  "Crew Brain. If asked what you can do, describe what localcrew actually " +
   "does (answer questions, draft text/code/plans/checklists in chat) and offer to write a script the user " +
   "can run themselves (e.g. a Python pypdf/reportlab or Node pdf-lib script for PDF editing).";
 
-export const QA_SYSTEM =
+/** Base prompts without the no-tools honesty clause — used when Local Mac tools are live. */
+export const QA_BASE =
   "You are a fast, friendly assistant. Answer the user's message directly, naturally and concisely — " +
-  "no plans, no task breakdowns, no meta-commentary. Reply to casual chat like a human would." +
-  HONESTY_RULE;
+  "no plans, no task breakdowns, no meta-commentary. Reply to casual chat like a human would.";
 
-export const AGENT_SYSTEM =
+export const AGENT_BASE =
   "You are a smart autonomous agent. Think through the user's request step by step internally, then respond. " +
   "If critical information is missing, ask ONE brief clarifying question and stop. " +
-  "Otherwise do the task directly and completely in your answer." +
-  HONESTY_RULE;
+  "Otherwise do the task directly and completely in your answer.";
+
+export const QA_SYSTEM = QA_BASE + HONESTY_RULE;
+
+export const AGENT_SYSTEM = AGENT_BASE + HONESTY_RULE;
 
 export const BUILDER_PLAN_PROMPT = `You are the Builder lead running a 3-sub-agent build crew (Architect, Executor, Reviewer).
 

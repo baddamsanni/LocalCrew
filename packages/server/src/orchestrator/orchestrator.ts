@@ -1,10 +1,13 @@
 import crypto from "node:crypto";
 import type { GbnfJsonSchema } from "node-llama-cpp";
+import { parseToolCalls, stripToolMarkers, type LocalMacTools } from "../connectors/localMac.js";
 import type { ChatMessage } from "../engine.js";
 import type { LLMProvider } from "../providers/types.js";
 import {
+  AGENT_BASE,
   AGENT_SYSTEM,
   BUILDER_PLAN_PROMPT,
+  QA_BASE,
   QA_SYSTEM,
   SUBAGENT_ORDER,
   SUBAGENT_PROMPTS,
@@ -69,6 +72,8 @@ export interface RunChatOptions {
   history: ChatMessage[];
   /** Rolling summary of compacted older turns — merged into every system prompt. */
   contextNote?: string;
+  /** Sandboxed Local Mac tools — present ONLY when a local brain is active. */
+  tools?: LocalMacTools;
   provider: LLMProvider;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
@@ -236,6 +241,72 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     return out;
   };
 
+  /**
+   * ReAct tool loop for a Local-Mac-enabled turn. Each round is buffered so
+   * <<tool:…>> markers never stream into the chat; real fs results are fed
+   * back until the model answers cleanly (≤4 rounds).
+   */
+  const toolTurn = async (
+    agent: Exclude<ChatAgent, "system">,
+    systemPrompt: string,
+    messages: ChatMessage[],
+    maxTokens: number,
+  ): Promise<string> => {
+    emit({ type: "agent:status", runId, agent, status: "thinking" });
+    const msgs = [...messages];
+    const used: string[] = [];
+    let lastText = "";
+    for (let round = 0; round < 4; round++) {
+      let acc = "";
+      const text = await provider.generateTurn({
+        systemPrompt,
+        messages: msgs,
+        maxTokens,
+        onToken: (t) => {
+          acc += t;
+        },
+      });
+      lastText = acc || text;
+      const calls = parseToolCalls(lastText);
+      const visible = stripToolMarkers(lastText);
+      if (calls.length === 0) {
+        if (visible) emit({ type: "agent:token", runId, agent, text: visible });
+        emit({ type: "agent:status", runId, agent, status: "done" });
+        if (used.length) emit({ type: "run:status", runId, label: `Used Local Mac: ${[...new Set(used)].join(", ")}` });
+        recordMessage(agent, visible);
+        return visible;
+      }
+      msgs.push({ role: "assistant", content: lastText });
+      const results: string[] = [];
+      for (const call of calls) {
+        emit({ type: "run:status", runId, label: `Local Mac → ${call.name}` });
+        used.push(call.name);
+        const r = await opts.tools!.execute(call);
+        results.push(`<tool_result name="${call.name}">${r.ok ? r.result : `ERROR: ${r.error}`}</tool_result>`);
+      }
+      msgs.push({ role: "user", content: `Tool results:\n${results.join("\n")}\n\nNow answer the user using this real data — or call another tool.` });
+      if (visible) msgs.push({ role: "user", content: `(your visible preface was: "${visible.slice(0, 200)}")` });
+    }
+    emit({ type: "agent:status", runId, agent, status: "done" });
+    if (used.length) emit({ type: "run:status", runId, label: `Used Local Mac: ${[...new Set(used)].join(", ")}` });
+    const out = stripToolMarkers(lastText);
+    if (out) emit({ type: "agent:token", runId, agent, text: out });
+    recordMessage(agent, out);
+    return out;
+  };
+
+  /** Pick the tool-enabled loop or the plain streaming turn for a visible reply. */
+  const answerTurn = (
+    agent: Exclude<ChatAgent, "system">,
+    basePrompt: string,
+    honestPrompt: string,
+    messages: ChatMessage[],
+    maxTokens: number,
+  ) =>
+    opts.tools
+      ? toolTurn(agent, basePrompt + opts.tools.describeForPrompt(), messages, maxTokens)
+      : visibleTurn(agent, honestPrompt, messages, maxTokens);
+
   /** One sub-agent turn — streams into the right split-pane only. */
   const subTurn = async (
     subagent: SubAgent,
@@ -272,8 +343,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
   /** Conversational fallback used when a non-qa mode gets casual chat. */
   const conversationalAnswer = async (): Promise<RunResult> => {
-    result.final = await visibleTurn(
+    result.final = await answerTurn(
       "assistant",
+      QA_BASE,
       QA_SYSTEM,
       historyTail(10).concat({ role: "user", content: opts.prompt }),
       MAX_TOKENS.qa,
@@ -291,7 +363,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     // ---- Q&A -----------------------------------------------------------------
     if (mode === "qa") {
       result.title = opts.prompt.slice(0, 60);
-      result.final = await visibleTurn("assistant", QA_SYSTEM, historyTail(10).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.qa);
+      result.final = await answerTurn("assistant", QA_BASE, QA_SYSTEM, historyTail(10).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.qa);
       result.outcome = "completed";
       emit({ type: "run:done", runId, sessionId, outcome: "completed" });
       return result;
@@ -301,7 +373,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     if (mode === "agent") {
       if (isConversational(opts.prompt)) return conversationalAnswer();
       result.title = opts.prompt.slice(0, 60);
-      result.final = await visibleTurn("assistant", AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.sub);
+      result.final = await answerTurn("assistant", AGENT_BASE, AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.sub);
       result.deliverable = result.final;
       result.outcome = "completed";
       emit({ type: "run:done", runId, sessionId, outcome: "completed" });

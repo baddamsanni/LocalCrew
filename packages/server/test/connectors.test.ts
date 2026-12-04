@@ -204,3 +204,42 @@ describe("LocalMacTools — .docx tools", () => {
     expect(r.error).toContain("local GGUF");
   });
 });
+
+describe("LocalMacTools — list_or_count_files", () => {
+  it("counts files per approved folder and lists real metadata", async () => {
+    const r = await tools.execute({ name: "list_or_count_files", args: {} });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("totalFiles:");
+    expect(r.result).toContain(`byFolder:\n  ${allowed}:`);
+    expect(r.result).toContain("app.ts");
+    expect(r.result).toContain("bytes, modified");
+  });
+
+  it("scopes to a single approved directory", async () => {
+    const r = await tools.execute({ name: "list_or_count_files", args: { directory: path.join(allowed, "proj") } });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("1 files");
+    expect(r.result).toContain("app.ts");
+  });
+
+  it("refuses directories outside the allowlist", async () => {
+    for (const dir of ["/etc", path.join(os.homedir(), ".ssh"), outside]) {
+      const r = await tools.execute({ name: "list_or_count_files", args: { directory: dir } });
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain("outside the approved folders");
+    }
+  });
+
+  it("read_local_file routes .docx through mammoth", async () => {
+    // report.docx was built by the .docx suite — read it via the generic reader.
+    const docx = path.join(allowed, "report.docx");
+    const r = await tools.execute({ name: "read_local_file", args: { path: docx } });
+    // If the file doesn't exist in this suite the allowlist still gates first.
+    if (fs.existsSync(docx)) {
+      expect(r.ok).toBe(true);
+      expect(r.result).toContain("paragraph");
+    } else {
+      expect(r.ok).toBe(false);
+    }
+  });
+});

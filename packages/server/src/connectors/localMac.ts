@@ -121,10 +121,75 @@ export class LocalMacTools {
       : { ok: true, result: `No files matching "${query}" in approved folders.` };
   }
 
-  readLocalFile({ path: p }: { path: string }): ToolResult {
+  /**
+   * Count and list files in one approved directory — or across every approved
+   * folder when `directory` is omitted. Returns exact counts, names, sizes and
+   * modified dates so the model reports real numbers, never guesses.
+   */
+  listOrCountFiles({ directory, recursive = true }: { directory?: string; recursive?: boolean }): ToolResult {
+    const roots = directory ? [path.resolve(expandHome(directory))] : this.allowedDirs();
+    for (const root of roots) {
+      if (!this.isAllowed(root)) return { ok: false, error: `Directory is outside the approved folders: ${root}` };
+    }
+
+    const MAX_LIST = 60;
+    const byFolder: Record<string, number> = {};
+    const listing: string[] = [];
+    let total = 0;
+    let walked = 0;
+
+    const walk = (dir: string, depth: number, root: string) => {
+      if (depth > MAX_DEPTH || walked > MAX_WALK_ENTRIES) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (++walked > MAX_WALK_ENTRIES) return;
+        if (e.name.startsWith(".")) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (SKIP_DIRS.has(e.name)) continue;
+          if (recursive) walk(full, depth + 1, root);
+          continue;
+        }
+        total++;
+        byFolder[root]++;
+        if (listing.length < MAX_LIST) {
+          try {
+            const st = fs.statSync(full);
+            listing.push(
+              `- ${full} (${st.size} bytes, modified ${st.mtime.toISOString().slice(0, 10)})`,
+            );
+          } catch {
+            listing.push(`- ${full}`);
+          }
+        }
+      }
+    };
+    for (const root of roots) {
+      byFolder[root] = 0;
+      walk(root, 0, root);
+    }
+
+    const counts = roots.map((r) => `  ${r}: ${byFolder[r]} files`).join("\n");
+    const truncated = total > listing.length ? `\n  …and ${total - listing.length} more` : "";
+    return {
+      ok: true,
+      result:
+        `totalFiles: ${total}\nbyFolder:\n${counts}\n` +
+        (walked > MAX_WALK_ENTRIES ? "(listing truncated at walk cap)\n" : "") +
+        `files:\n${listing.join("\n")}${truncated}`,
+    };
+  }
+
+  async readLocalFile({ path: p }: { path: string }): Promise<ToolResult> {
     const err = this.requireAllowed(p);
     if (err) return { ok: false, error: err };
     const resolved = path.resolve(expandHome(p));
+    if (resolved.toLowerCase().endsWith(".docx")) return this.readWordDoc({ path: resolved });
     try {
       const stat = fs.statSync(resolved);
       if (stat.isDirectory()) return { ok: false, error: `${resolved} is a directory` };
@@ -299,6 +364,11 @@ export class LocalMacTools {
             query: String(call.args.query ?? ""),
             directory: call.args.directory ? String(call.args.directory) : undefined,
           });
+        case "list_or_count_files":
+          return this.listOrCountFiles({
+            directory: call.args.directory ? String(call.args.directory) : undefined,
+            recursive: typeof call.args.recursive === "boolean" ? call.args.recursive : true,
+          });
         case "read_local_file":
           return this.readLocalFile({ path: String(call.args.path ?? "") });
         case "send_file_to_telegram":
@@ -335,8 +405,9 @@ export class LocalMacTools {
     return (
       `\n\nYou have LOCAL FILE TOOLS (only inside these approved folders: ${this.allowedDirs().join(", ")}). ` +
       "To use one, emit a marker on its own line and STOP — results come back on the next turn:\n" +
+      '<<tool:list_or_count_files {"directory":"~/Downloads"}>> — omit "directory" to count across ALL approved folders\n' +
       '<<tool:search_local_files {"query":"resume", "directory":"~/Desktop"}>>\n' +
-      '<<tool:read_local_file {"path":"~/Desktop/notes.md"}>>\n' +
+      '<<tool:read_local_file {"path":"~/Desktop/notes.md"}>> — also reads .docx files\n' +
       '<<tool:send_file_to_telegram {"path":"~/Desktop/resume.pdf", "caption":"Here you go"}>>\n' +
       '<<tool:read_word_doc {"path":"~/Documents/report.docx"}>>\n' +
       '<<tool:edit_word_doc {"path":"~/Documents/report.docx", "replacements":[{"find":"Draft","replace":"Final"}], "appendParagraphs":["Added by localcrew"], "saveAsNewFile":"report-v2.docx"}>>\n' +

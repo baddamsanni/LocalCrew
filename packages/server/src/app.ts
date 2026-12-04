@@ -522,6 +522,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         mode,
         history: ctx.messages,
         contextNote: ctx.contextNote,
+        tools: localMacActive() ? macTools : undefined,
         provider,
         emit: write,
         recordMessage: say,
