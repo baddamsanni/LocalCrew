@@ -278,6 +278,26 @@ export function builtinSpecs(deps: {
         }),
     },
     {
+      name: "web_search",
+      description: "Live web search — top organic hits for current prices, news, weather, facts",
+      parametersSchema: obj({ query: { type: "string" } }, ["query"]),
+      requiresLocalBrain: false,
+      requiresApproval: false,
+      enabled: webEnabled,
+      describeCall: (a) => `Searching the web for "${String(a.query ?? "").slice(0, 50)}"`,
+      run: (c) => web.webSearch({ query: String(c.args.query ?? "") }),
+    },
+    {
+      name: "stock_quote",
+      description: "Live stock quote for a ticker symbol (Yahoo Finance, real figures)",
+      parametersSchema: obj({ symbol: { type: "string" } }, ["symbol"]),
+      requiresLocalBrain: false,
+      requiresApproval: false,
+      enabled: webEnabled,
+      describeCall: (a) => `Fetching live quote for ${String(a.symbol ?? "").toUpperCase()}`,
+      run: (c) => web.stockQuote({ symbol: String(c.args.symbol ?? "") }),
+    },
+    {
       name: "scrape_webpage",
       description: "Fetch + read a live web page as clean markdown (Readability + Chrome fallback)",
       parametersSchema: obj(

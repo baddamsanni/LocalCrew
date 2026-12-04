@@ -76,6 +76,8 @@ export interface AppConfig {
       enabled: boolean;
       /** "auto" = fast fetch with Chrome fallback; "headless" = always render. */
       engine: "auto" | "headless";
+      /** Optional Brave Search API key — unset ⇒ DuckDuckGo HTML (free). */
+      searchApiKey?: string;
     };
   };
 }

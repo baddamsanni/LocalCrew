@@ -206,6 +206,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   const webTools = new WebBrowserTools({
     isEnabled: webBrowserEnabled,
     engine: () => config.get().connectors.webBrowser.engine,
+    searchApiKey: () => config.get().connectors.webBrowser.searchApiKey,
   });
 
   // ---- Central tool registry (Local Mac + Web Browser + MCP) -----------------
@@ -315,6 +316,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       webBrowser: {
         enabled: config.get().connectors.webBrowser.enabled,
         engine: config.get().connectors.webBrowser.engine,
+        hasSearchApiKey: Boolean(config.get().connectors.webBrowser.searchApiKey),
       },
       mcp: {
         servers: (config.get().mcpServers ?? []).map((s) => {
@@ -842,16 +844,22 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     },
   );
 
-  app.post<{ Body: { enabled?: boolean; engine?: string } }>("/api/connectors/webbrowser", async (req, reply) => {
-    const b = req.body ?? {};
-    const w = config.get().connectors.webBrowser;
-    const engine = b.engine === "headless" ? "headless" : b.engine === "auto" ? "auto" : w.engine;
-    config.update({
-      connectors: {
-        ...config.get().connectors,
-        webBrowser: { enabled: b.enabled ?? w.enabled, engine },
-      },
-    });
+  app.post<{ Body: { enabled?: boolean; engine?: string; searchApiKey?: string | null } }>(
+    "/api/connectors/webbrowser",
+    async (req, reply) => {
+      const b = req.body ?? {};
+      const w = config.get().connectors.webBrowser;
+      const engine = b.engine === "headless" ? "headless" : b.engine === "auto" ? "auto" : w.engine;
+      config.update({
+        connectors: {
+          ...config.get().connectors,
+          webBrowser: {
+            enabled: b.enabled ?? w.enabled,
+            engine,
+            ...(b.searchApiKey !== undefined ? { searchApiKey: b.searchApiKey?.trim() || undefined } : {}),
+          },
+        },
+      });
     emitConnectors();
     return { ok: true };
   });
@@ -1080,7 +1088,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         history: ctx.messages,
         contextNote: ctx.contextNote,
         tools: toolsForTurn(write, runIdRef),
-        web: webBrowserEnabled() ? { scrape: (url) => webTools.scrapeWebpage({ url }) } : undefined,
+        web: webBrowserEnabled()
+          ? {
+              scrape: (url) => webTools.scrapeWebpage({ url }),
+              search: (query) => webTools.webSearch({ query }),
+              quote: (symbol) => webTools.stockQuote({ symbol }),
+            }
+          : undefined,
         provider,
         emit: write,
         recordMessage: say,

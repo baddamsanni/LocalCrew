@@ -83,7 +83,7 @@ export const api = {
     post<{ ok: boolean }>("/api/connectors/telegram", body),
   setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean }) =>
     post<{ ok: boolean }>("/api/connectors/localmac", body),
-  setWebBrowser: (body: { enabled?: boolean; engine?: "auto" | "headless" }) =>
+  setWebBrowser: (body: { enabled?: boolean; engine?: "auto" | "headless"; searchApiKey?: string | null }) =>
     post<{ ok: boolean }>("/api/connectors/webbrowser", body),
   upsertMcpServer: (body: {
     id?: string;

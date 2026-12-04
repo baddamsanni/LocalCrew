@@ -48,6 +48,7 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
   const [state, setState] = useState<ConnectorState | null>(null);
   const [token, setToken] = useState("");
   const [pathsText, setPathsText] = useState("");
+  const [searchKey, setSearchKey] = useState("");
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpName, setMcpName] = useState("");
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
@@ -264,6 +265,36 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
             <option value="auto">Auto (Fast Fetch + Chrome Fallback)</option>
             <option value="headless">Headless Chrome (JS-Rendered)</option>
           </select>
+          <p className="mt-3 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Search API key <span className="normal-case text-zinc-400">(optional — Brave; otherwise free DuckDuckGo)</span>
+          </p>
+          <div className="mt-1 flex gap-2">
+            <input
+              type="password"
+              value={searchKey}
+              onChange={(e) => setSearchKey(e.target.value)}
+              placeholder={web.hasSearchApiKey ? "••••••••  (key saved — type to replace)" : "Brave Search API key"}
+              className={`${inputCls} flex-1 font-mono text-xs`}
+            />
+            {web.hasSearchApiKey && (
+              <button
+                disabled={busy}
+                onClick={() => void act(() => api.setWebBrowser({ searchApiKey: null }))}
+                className={`${btnCls} border border-zinc-300 px-2.5 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800`}
+              >
+                Clear
+              </button>
+            )}
+            <button
+              disabled={busy || !searchKey.trim()}
+              onClick={() =>
+                void act(() => api.setWebBrowser({ searchApiKey: searchKey.trim() })).then(() => setSearchKey(""))
+              }
+              className={`${btnCls} border border-zinc-300 px-2.5 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800`}
+            >
+              Save
+            </button>
+          </div>
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
             Unlike Local Mac (locked to local models for file privacy), Web Browser works with both local
             GGUF models and Cloud APIs. Pages are reduced to clean markdown under a strict token cap, and

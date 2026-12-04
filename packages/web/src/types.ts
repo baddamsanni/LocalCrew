@@ -174,6 +174,8 @@ export interface ConnectorState {
   webBrowser: {
     enabled: boolean;
     engine: "auto" | "headless";
+    /** A Brave Search API key is configured server-side (never exposed). */
+    hasSearchApiKey: boolean;
   };
   mcp: {
     servers: McpServerState[];

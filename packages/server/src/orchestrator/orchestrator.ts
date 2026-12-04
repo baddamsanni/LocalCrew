@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import type { GbnfJsonSchema } from "node-llama-cpp";
 import { parseToolCalls, stripToolMarkers, type LocalMacTools, type ToolCall, type ToolResult } from "../connectors/localMac.js";
-import { extractUrls } from "../connectors/webBrowser.js";
+import { cleanSearchQuery, extractUrls } from "../connectors/webBrowser.js";
 import type { ChatMessage } from "../engine.js";
 import type { LLMProvider } from "../providers/types.js";
 import {
@@ -94,7 +94,11 @@ export interface RunChatOptions {
     allowedDirs?(): string[];
   };
   /** Web URL pre-scraper — present when the Web Browser connector is on. */
-  web?: { scrape(url: string): Promise<ToolResult> };
+  web?: {
+    scrape(url: string): Promise<ToolResult>;
+    search?(query: string): Promise<ToolResult>;
+    quote?(symbol: string): Promise<ToolResult>;
+  };
   provider: LLMProvider;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
@@ -181,6 +185,36 @@ export function isLocalFileQuery(prompt: string): boolean {
   if (/\bmy\s+(local|files?|folders?|mac|computer|desktop|documents?|downloads?|workspace|drive|disk)\b/i.test(p))
     return true;
   return FILE_Q_RE.test(p) && FILE_ACTION_RE.test(p);
+}
+
+/**
+ * Time-sensitive questions (live prices/news/weather) — these get REAL search
+ * results injected before the turn via WebBrowserTools.webSearch, so the model
+ * answers from data instead of hallucinating stale figures.
+ */
+const LIVE_Q_RE =
+  /\b(today'?s?|tonight|right now|currently?|latest|recent|this (?:week|month|year)|stock (?:market )?price|share price|price of|news|headlines?|weather|forecast|score|earnings|exchange rate|crypto|bitcoin|who won|breaking)\b/i;
+
+export function isLiveInfoQuery(prompt: string): boolean {
+  return LIVE_Q_RE.test(prompt.trim());
+}
+
+/**
+ * Extract a stock ticker from price/stock phrasing — "stock price of NVDA",
+ * "NVDA stock", "$TSLA". Requires stock context so "the API price" can't fire.
+ */
+export function extractTicker(prompt: string): string | undefined {
+  const t = prompt.trim();
+  const m =
+    t.match(/\$([A-Za-z][A-Za-z0-9.\-]{0,9})\b/) ??
+    // "stock (price) of/for/on NVDA" — preposition required so "stock price today" can't eat "today"
+    t.match(/\b(?:stock|share)s?\s*(?:price|quote|value)?\s+(?:of|for|on|in)\s+([A-Za-z][A-Za-z0-9.\-]{0,9})\b/i) ??
+    // "price of AAPL"
+    t.match(/\b(?:price|quote|value)\s+(?:of|for|on)\s+([A-Za-z][A-Za-z0-9.\-]{0,9})\b/i) ??
+    // "NVDA stock" — uppercase-only here (no /i) so real words can't qualify
+    t.match(/\b([A-Z][A-Z0-9.\-]{0,9})\s+(?:stock|share)s?\b/);
+  const sym = m?.[1]?.toUpperCase();
+  return sym && sym.length >= 1 && sym.length <= 10 ? sym : undefined;
 }
 
 const SYSTEM_Q_RE =
@@ -311,6 +345,51 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       emit({ type: "run:status", runId, label: `Used Web Browser: scraped ${urls.length} page${urls.length > 1 ? "s" : ""}` });
       promptText = `${promptText}\n\n${pages.join("\n\n")}`;
     }
+
+    // ---- Live-info prefetch router ------------------------------------------
+    // Time-sensitive questions ("today", "current", "stock price", "news",
+    // "weather"…) get REAL search results injected — the single biggest
+    // hallucination fix for small local models.
+    if (opts.web.search && isLiveInfoQuery(opts.prompt)) {
+      emit({ type: "run:status", runId, label: "Searching the web…" });
+      const query = cleanSearchQuery(opts.prompt);
+      const r = await opts.web.search(query);
+      const block = r.ok
+        ? `<search-results query="${query.replace(/"/g, "'")}">\n${r.result}\n</search-results>`
+        : `(web search failed: ${r.error})`;
+      promptText =
+        `${promptText}\n\n[Web Browser Connector is ACTIVE — real live search results are below. ` +
+        `STRICT RULE: quote ONLY the exact figures, dates and headlines that literally appear in these ` +
+        `snippets — never output a price, date or fact that is not written here. If the snippets lack ` +
+        `the exact number asked for, say so and summarize what they do show. Cite the source URLs.]\n${block}`;
+      emit({ type: "run:status", runId, label: "Used Web Browser: searched the web" });
+    }
+
+    // ---- Live stock quote -----------------------------------------------------
+    // Ticker-shaped stock questions get an exact Yahoo Finance quote injected
+    // — search snippets often lack the literal number.
+    const ticker = opts.web.quote && /stock|share|\$|price/i.test(opts.prompt) ? extractTicker(opts.prompt) : undefined;
+    if (ticker) {
+      emit({ type: "run:status", runId, label: `Fetching live quote for ${ticker}…` });
+      const q = await opts.web.quote!(ticker);
+      if (q.ok) {
+        promptText +=
+          `\n\n<stock-quote symbol="${ticker}">\n${q.result}\n</stock-quote>\n` +
+          `[This JSON is the REAL live quote — state its "price" and "currency" exactly as written, ` +
+          `mention the change vs "previousClose", and cite the source.]`;
+        emit({ type: "run:status", runId, label: `Used Web Browser: live ${ticker} quote` });
+      } else {
+        emit({ type: "run:status", runId, label: `Quote lookup failed: ${q.error}` });
+      }
+    }
+  } else if (isLiveInfoQuery(opts.prompt)) {
+    // Web OFF + live question: pin the honesty guardrail inside the user turn
+    // itself — a tail-of-system-prompt rule alone is too weak for 4B models.
+    promptText +=
+      "\n\n[Live web access is currently OFF — the Web Browser connector is disabled. " +
+      "You do NOT know today's actual figure. Say plainly that you can't fetch live data, " +
+      "tell the user to enable Web Browser in Connectors, and do NOT invent a price, " +
+      "date or number — not even approximately.]";
   }
 
   if (opts.tools?.allowedDirs && isLocalFileQuery(opts.prompt)) {
@@ -346,8 +425,24 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     emit({ type: "run:status", runId, label: "Used Local Mac: read system stats" });
   }
 
-  /** Rolling summary of compacted history — appended to every system prompt. */
-  const sys = (p: string) => (opts.contextNote ? `${p}\n\n${opts.contextNote}` : p);
+  /**
+   * Every system prompt gets the real date + the live-data honesty rule
+   * (web on ⇒ use tools/injected data; web off ⇒ admit it's disabled, never
+   * fabricate figures), plus the rolling-summary context note.
+   */
+  const today = new Date().toLocaleDateString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+  const liveRule = opts.web
+    ? "Never guess or fabricate current stock prices, live news, weather or today's events from memory — " +
+      "use the web_search/scrape_webpage tools or the injected live data first."
+    : "Never guess or fabricate current stock prices, live news, weather or today's events from memory. " +
+      "If the user asks for live data, say live web access is currently disabled and they can turn on the " +
+      "Web Browser connector in Connectors — do not invent figures, prices or dates.";
+  const sys = (p: string) => `${p}\n\nCurrent date: ${today}.\n${liveRule}${opts.contextNote ? `\n\n${opts.contextNote}` : ""}`;
 
   /** One visible main-chat turn (qa/agent) — streams tokens. */
   const visibleTurn = async (
@@ -400,6 +495,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         return `Fetching & parsing ${(() => { try { return new URL(String(a.url)).hostname; } catch { return "page"; } })()}…`;
       case "scrape_multiple_urls":
         return `Fetching ${Array.isArray(a.urls) ? a.urls.length : "?"} pages…`;
+      case "web_search":
+        return `Searching the web for "${String(a.query ?? "").slice(0, 50)}"…`;
+      case "stock_quote":
+        return `Fetching live quote for ${String(a.symbol ?? "").toUpperCase()}…`;
       default:
         return `Running ${call.name}…`;
     }
@@ -429,7 +528,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       let flushed = 0; // chars of `raw` already emitted to the user
       let wrote = false;
       const text = await provider.generateTurn({
-        systemPrompt,
+        systemPrompt: sys(systemPrompt),
         messages: msgs,
         maxTokens,
         onToken: (t) => {

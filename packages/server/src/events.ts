@@ -38,6 +38,8 @@ export interface ConnectorStatePayload {
   webBrowser: {
     enabled: boolean;
     engine: "auto" | "headless";
+    /** Whether a Brave Search API key is configured (key never leaves the server). */
+    hasSearchApiKey: boolean;
   };
   mcp: {
     servers: Array<{
