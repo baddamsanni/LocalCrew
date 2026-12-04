@@ -77,12 +77,10 @@ Durable artifacts (messages, tasks, chats, notes) go over the `GET /api/events` 
 | Hardware | Recommended | Also selectable |
 |---|---|---|
 | < 16 GB RAM | Gemma 3 4B (Q4_K_M, ~2.8 GB) | — |
-| 16 GB Apple Silicon | Gemma 3 12B (Q4_K_M, ~7.8 GB) | 4B, 27B (Q3_K_M ~13.2 GB) |
-| 16 GB x64 | Gemma 3 12B | 4B |
-| ≥ 24 GB RAM | Gemma 3 27B (Q4_K_M, ~16.5 GB) | 4B, 12B, 27B (Q3) |
+| ≥ 16 GB RAM | Gemma 4 E4B (Q4_K_M, ~5.1 GB) | 4B |
 
 Model URLs live in one registry — `packages/server/src/models.config.ts` —
-using public Gemma 3 IT GGUFs for now. To ship custom fine-tuned models,
+using public Gemma IT GGUFs for now. To ship custom fine-tuned models,
 update `url` / `fileName` / `sha256` there.
 
 ## API sketch
