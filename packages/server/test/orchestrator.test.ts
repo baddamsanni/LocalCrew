@@ -281,3 +281,109 @@ describe("runChat — Local Mac tool loop", () => {
     expect(provider.callsSeen[0].systemPrompt).toContain("no tool execution");
   });
 });
+
+describe("runChat — Local Mac prefetch router", () => {
+  /** Plain provider that never emits tool markers — relies on injected data. */
+  class PlainProvider implements LLMProvider {
+    id = "local" as const;
+    label = "P";
+    modelName = "p";
+    isReady = () => true;
+    readyHint = () => undefined;
+    callsSeen: TurnOptions[] = [];
+    async generateTurn(opts: TurnOptions): Promise<string> {
+      this.callsSeen.push(opts);
+      const user = opts.messages.at(-1)?.content ?? "";
+      if (user.includes("totalFiles")) return "Yes — I can see your local files: 2 in your approved folder.";
+      return "I cannot access your local file system";
+    }
+  }
+
+  const makeTools = async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { LocalMacTools } = await import("../src/connectors/localMac.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lc-prefetch-"));
+    fs.writeFileSync(path.join(dir, "a.txt"), "x");
+    fs.writeFileSync(path.join(dir, "b.txt"), "y");
+    return new LocalMacTools({ allowedPaths: () => [dir], isLocalBrain: () => true });
+  };
+
+  it("isLocalFileQuery catches file access asks, ignores normal chat/builds", async () => {
+    const { isLocalFileQuery } = await import("../src/orchestrator/orchestrator.js");
+    for (const q of [
+      "can you access my local?",
+      "how many files are in my Downloads?",
+      "find my resume",
+      "list files on Desktop",
+      "what's in my Documents folder",
+      "can you see my files?",
+    ]) {
+      expect(isLocalFileQuery(q), q).toBe(true);
+    }
+    for (const q of ["hi", "write a haiku", "create a landing page", "can you edit a pdf file?", "draft an email"]) {
+      expect(isLocalFileQuery(q), q).toBe(false);
+    }
+  });
+
+  it("injects a real fs snapshot so the model never claims no access", async () => {
+    const tools = await makeTools();
+    const provider = new PlainProvider();
+    const events: CrewEvent[] = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "can you access my local?",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    // The model received the real listing in its user turn.
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toContain("Local Mac Connector is ACTIVE");
+    expect(userMsg).toContain("totalFiles: 2");
+    expect(userMsg).toContain("a.txt");
+    // Status pills show the scan happened.
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("list_or_count_files"))).toBe(true);
+    expect(labels.some((l) => l.includes("Used Local Mac"))).toBe(true);
+  });
+
+  it("runs search_local_files too for 'find my X' queries", async () => {
+    const tools = await makeTools();
+    const provider = new PlainProvider();
+    await runChat({
+      sessionId: "s1",
+      prompt: "find my a.txt",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: () => {},
+      recordMessage: () => {},
+    });
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toContain('Search "a.txt"');
+    expect(userMsg).toContain("a.txt");
+  });
+
+  it("no prefetch for non-file prompts — model gets the raw question only", async () => {
+    const tools = await makeTools();
+    const provider = new PlainProvider();
+    await runChat({
+      sessionId: "s1",
+      prompt: "write a haiku",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: () => {},
+      recordMessage: () => {},
+    });
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toBe("write a haiku");
+  });
+});

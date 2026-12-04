@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import type { GbnfJsonSchema } from "node-llama-cpp";
 import { parseToolCalls, stripToolMarkers, type LocalMacTools } from "../connectors/localMac.js";
 import type { ChatMessage } from "../engine.js";
@@ -144,6 +145,43 @@ export function isConversational(prompt: string): boolean {
   return false;
 }
 
+const FILE_Q_RE =
+  /(file|folder|director|desktop|document|download|workspace|disk|drive|resume|\.docx|\.pdf|\.txt|\.md|local\s+(mac|files?|folders?|computer|machine|fs|file\s?system)|my\s+computer|my\s+mac|file\s?system)/i;
+const FILE_ACTION_RE =
+  /(access|see|look|list|count|how many|find|locate|search|read|open|show|fetch|get|what'?s in|inside|check)/i;
+
+/**
+ * Pre-turn router for small local models: detects "my files/folders" questions
+ * so real fs results can be prefetched and injected — even if a 4B model never
+ * learns to emit <<tool:…>> markers on its own.
+ */
+export function isLocalFileQuery(prompt: string): boolean {
+  const p = prompt.trim();
+  if (!p) return false;
+  if (/\bmy\s+(local|files?|folders?|mac|computer|desktop|documents?|downloads?|workspace|drive|disk)\b/i.test(p))
+    return true;
+  return FILE_Q_RE.test(p) && FILE_ACTION_RE.test(p);
+}
+
+/** Match a user-mentioned folder name to one of the approved dirs. */
+function mentionedDir(prompt: string, allowedDirs: string[]): string | undefined {
+  return allowedDirs.find((d) => {
+    const base = path.basename(d).toLowerCase();
+    return base && new RegExp(`\\b${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?\\b`, "i").test(prompt);
+  });
+}
+
+/** "find my resume" / "where's report.pdf" → "resume" / "report.pdf". */
+function extractSearchTerm(prompt: string): string | undefined {
+  const m = prompt.match(
+    /(?:find|locate|search\s+for|look\s+for|where'?s|where\s+is|fetch|get\s+me)\s+(?:my|the|a|an|me|that)?\s*([\w.\-]{2,40})/i,
+  );
+  const term = m?.[1];
+  return term && !/^(files?|folders?|director|all|everything|anything|something|it|them)$/i.test(term)
+    ? term
+    : undefined;
+}
+
 /** Extract and parse the first JSON object in model output. */
 function parsePlan(text: string): PlanOutput | null {
   const start = text.indexOf("{");
@@ -207,6 +245,35 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     recordMessage("system", `Cannot run: ${result.error}`);
     emit({ type: "run:done", runId, sessionId, outcome: "error", error: result.error });
     return result;
+  }
+
+  // ---- Local Mac prefetch router ------------------------------------------
+  // File/folder questions get REAL fs results injected into the prompt — the
+  // model answers from data even if it never emits a <<tool:…>> marker.
+  let promptText = opts.prompt;
+  if (opts.tools && isLocalFileQuery(opts.prompt)) {
+    const allowed = opts.tools.allowedDirs();
+    const lines = [
+      "[Local Mac Connector is ACTIVE — real filesystem results are below. " +
+        "Answer from this data directly — never say you lack file access.]",
+      `Approved folders: ${allowed.join(", ")}`,
+    ];
+    const dir = mentionedDir(opts.prompt, allowed);
+    emit({ type: "run:status", runId, label: "Local Mac → list_or_count_files" });
+    const snap = await opts.tools.execute({
+      name: "list_or_count_files",
+      args: dir ? { directory: dir } : {},
+    });
+    lines.push(snap.ok ? snap.result! : `(listing failed: ${snap.error})`);
+
+    const term = extractSearchTerm(opts.prompt);
+    if (term) {
+      emit({ type: "run:status", runId, label: "Local Mac → search_local_files" });
+      const hits = await opts.tools.execute({ name: "search_local_files", args: { query: term } });
+      lines.push(`\nSearch "${term}":\n${hits.ok ? hits.result : `ERROR: ${hits.error}`}`);
+    }
+    emit({ type: "run:status", runId, label: "Used Local Mac: scanned approved folders" });
+    promptText = `${opts.prompt}\n\n${lines.join("\n")}`;
   }
 
   /** Rolling summary of compacted history — appended to every system prompt. */
@@ -347,7 +414,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       "assistant",
       QA_BASE,
       QA_SYSTEM,
-      historyTail(10).concat({ role: "user", content: opts.prompt }),
+      historyTail(10).concat({ role: "user", content: promptText }),
       MAX_TOKENS.qa,
     );
     result.title = opts.prompt.slice(0, 60);
@@ -363,7 +430,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     // ---- Q&A -----------------------------------------------------------------
     if (mode === "qa") {
       result.title = opts.prompt.slice(0, 60);
-      result.final = await answerTurn("assistant", QA_BASE, QA_SYSTEM, historyTail(10).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.qa);
+      result.final = await answerTurn("assistant", QA_BASE, QA_SYSTEM, historyTail(10).concat({ role: "user", content: promptText }), MAX_TOKENS.qa);
       result.outcome = "completed";
       emit({ type: "run:done", runId, sessionId, outcome: "completed" });
       return result;
@@ -373,7 +440,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     if (mode === "agent") {
       if (isConversational(opts.prompt)) return conversationalAnswer();
       result.title = opts.prompt.slice(0, 60);
-      result.final = await answerTurn("assistant", AGENT_BASE, AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: opts.prompt }), MAX_TOKENS.sub);
+      result.final = await answerTurn("assistant", AGENT_BASE, AGENT_SYSTEM, historyTail(12).concat({ role: "user", content: promptText }), MAX_TOKENS.sub);
       result.deliverable = result.final;
       result.outcome = "completed";
       emit({ type: "run:done", runId, sessionId, outcome: "completed" });
@@ -389,7 +456,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
     const planText = await provider.generateTurn({
       systemPrompt: sys(BUILDER_PLAN_PROMPT),
-      messages: historyTail(4).concat({ role: "user", content: opts.prompt }),
+      messages: historyTail(4).concat({ role: "user", content: promptText }),
       jsonSchema: PLAN_SCHEMA,
       maxTokens: MAX_TOKENS.plan,
     });
@@ -425,7 +492,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     const spec = await subTurn("architect", assignments[0].title, [
       {
         role: "user",
-        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[0].title}${assignments[0].detail ? ` — ${assignments[0].detail}` : ""}`,
+        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[0].title}${assignments[0].detail ? ` — ${assignments[0].detail}` : ""}`,
       },
     ]);
     emit({ type: "run:status", runId, label: "Architect done — Executor drafting…" });
@@ -433,7 +500,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     const draft = await subTurn("executor", assignments[1].title, [
       {
         role: "user",
-        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[1].title}${assignments[1].detail ? ` — ${assignments[1].detail}` : ""}\n\nArchitect's spec:\n${spec}`,
+        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[1].title}${assignments[1].detail ? ` — ${assignments[1].detail}` : ""}\n\nArchitect's spec:\n${spec}`,
       },
     ]);
     emit({ type: "run:status", runId, label: "Executor done — Reviewer polishing…" });
@@ -441,7 +508,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     const polished = await subTurn("reviewer", assignments[2].title, [
       {
         role: "user",
-        content: `Goal: ${opts.prompt}\n\nYour assignment: ${assignments[2].title}${assignments[2].detail ? ` — ${assignments[2].detail}` : ""}\n\nArchitect's spec:\n${spec}\n\nExecutor's draft:\n${draft}`,
+        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[2].title}${assignments[2].detail ? ` — ${assignments[2].detail}` : ""}\n\nArchitect's spec:\n${spec}\n\nExecutor's draft:\n${draft}`,
       },
     ]);
 
