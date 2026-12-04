@@ -1,6 +1,6 @@
-import { Brain, Check, ChevronDown, Cloud, Cpu, Download, Plus, Settings, SlidersHorizontal } from "lucide-react";
+import { Brain, Check, ChevronDown, Cloud, Cpu, Download, Plus, Settings, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { formatGb, formatSpeed } from "../api";
+import { api, formatGb, formatSpeed } from "../api";
 import {
   CLOUD_SERVICES,
   type CloudService,
@@ -38,6 +38,8 @@ interface Props {
   modelSettings: Record<string, ModelSettings>;
   onSaveModelSettings: (modelId: string, patch: ModelSettings) => void;
   onReloadModel: (id: string) => void;
+  onRegisterModel: (input: { path?: string; url?: string; label?: string }) => void;
+  onRemoveModel: (id: string) => void;
 }
 
 const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072];
@@ -158,6 +160,8 @@ export function CrewBrain(props: Props) {
   const [adding, setAdding] = useState(false);
   const [newModel, setNewModel] = useState("");
   const [paramsFor, setParamsFor] = useState<string | null>(null);
+  const [addingLocal, setAddingLocal] = useState(false);
+  const [localPath, setLocalPath] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const busy = props.engineStatus === "loading" || props.engineStatus === "preparing";
 
@@ -176,6 +180,101 @@ export function CrewBrain(props: Props) {
   const pickCloudModel = (m: string) => {
     props.onSaveCloud({ openrouterModel: m });
     props.onSelectProvider("openrouter");
+  };
+
+  /** One model row — shared by preset and custom/external sections. */
+  const renderCard = (card: ModelCard) => {
+    const dl = props.progress[card.id];
+    const loaded = card.active;
+    return (
+      <div key={card.id}>
+        <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate font-medium" title={card.custom ? card.description : undefined}>
+                {card.name}
+              </span>
+              <span className="text-xs text-zinc-400">
+                {card.custom ? formatGb(card.sizeBytes) : card.quantization}
+              </span>
+              {loaded && active?.id === "local" && <Check size={13} className="text-emerald-500" />}
+            </div>
+            {dl ? (
+              <div className="mt-1">
+                <div className="h-1.5 w-40 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                  <div className="h-full bg-indigo-500" style={{ width: `${dl.percent}%` }} />
+                </div>
+                <span className="text-xs text-zinc-500">
+                  {dl.percent.toFixed(0)}% · {formatSpeed(dl.bytesPerSecond)}
+                </span>
+              </div>
+            ) : (
+              <span className="text-xs text-zinc-500">
+                {card.custom
+                  ? card.description
+                  : card.downloaded
+                    ? "downloaded"
+                    : `${formatGb(card.sizeBytes)} download`}
+                {!card.custom && !card.allowed && " · not for this machine"}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {card.downloaded && (
+              <button
+                onClick={() => setParamsFor((p) => (p === card.id ? null : card.id))}
+                className={`rounded-md p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 ${
+                  paramsFor === card.id ? "text-indigo-500" : "text-zinc-400"
+                }`}
+                title="Model parameters"
+              >
+                <SlidersHorizontal size={13} />
+              </button>
+            )}
+            {card.custom && (
+              <button
+                onClick={() => props.onRemoveModel(card.id)}
+                className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-200 hover:text-red-500 dark:hover:bg-zinc-700"
+                title="Remove from list (file on disk is untouched)"
+              >
+                <X size={13} />
+              </button>
+            )}
+            {card.downloaded ? (
+              <button
+                onClick={() => {
+                  if (!loaded) props.onSwitchModel(card.id);
+                  props.onSelectProvider("local");
+                }}
+                disabled={busy || (loaded && active?.id === "local")}
+                className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {loaded ? (active?.id === "local" ? "In use" : "Use") : "Load"}
+              </button>
+            ) : (
+              card.allowed &&
+              !dl && (
+                <button
+                  onClick={() => props.onDownloadModel(card.id)}
+                  className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                >
+                  <Download size={12} /> Get
+                </button>
+              )
+            )}
+          </div>
+        </div>
+        {paramsFor === card.id && (
+          <ModelParams
+            modelId={card.id}
+            loaded={loaded}
+            settings={props.modelSettings[card.id]}
+            onSave={(patch) => props.onSaveModelSettings(card.id, patch)}
+            onReload={() => props.onReloadModel(card.id)}
+          />
+        )}
+      </div>
+    );
   };
 
   return (
@@ -225,82 +324,60 @@ export function CrewBrain(props: Props) {
 
           {seg === "local" ? (
             <>
-              {props.cards.map((card) => {
-                const dl = props.progress[card.id];
-                const loaded = card.active;
-                return (
-                  <div key={card.id}>
-                    <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800/60">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium">{card.name}</span>
-                        <span className="text-xs text-zinc-400">{card.quantization}</span>
-                        {loaded && active?.id === "local" && <Check size={13} className="text-emerald-500" />}
-                      </div>
-                      {dl ? (
-                        <div className="mt-1">
-                          <div className="h-1.5 w-40 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                            <div className="h-full bg-indigo-500" style={{ width: `${dl.percent}%` }} />
-                          </div>
-                          <span className="text-xs text-zinc-500">
-                            {dl.percent.toFixed(0)}% · {formatSpeed(dl.bytesPerSecond)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-zinc-500">
-                          {card.downloaded ? "downloaded" : `${formatGb(card.sizeBytes)} download`}
-                          {!card.allowed && " · not for this machine"}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {card.downloaded && (
-                        <button
-                          onClick={() => setParamsFor((p) => (p === card.id ? null : card.id))}
-                          className={`rounded-md p-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 ${
-                            paramsFor === card.id ? "text-indigo-500" : "text-zinc-400"
-                          }`}
-                          title="Model parameters"
-                        >
-                          <SlidersHorizontal size={13} />
-                        </button>
-                      )}
-                      {card.downloaded ? (
-                        <button
-                          onClick={() => {
-                            if (!loaded) props.onSwitchModel(card.id);
-                            props.onSelectProvider("local");
-                          }}
-                          disabled={busy || (loaded && active?.id === "local")}
-                          className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                        >
-                          {loaded ? (active?.id === "local" ? "In use" : "Use") : "Load"}
-                        </button>
-                      ) : (
-                        card.allowed &&
-                        !dl && (
-                          <button
-                            onClick={() => props.onDownloadModel(card.id)}
-                            className="flex shrink-0 items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500"
-                          >
-                            <Download size={12} /> Get
-                          </button>
-                        )
-                      )}
-                    </div>
-                    </div>
-                    {paramsFor === card.id && (
-                      <ModelParams
-                        modelId={card.id}
-                        loaded={loaded}
-                        settings={props.modelSettings[card.id]}
-                        onSave={(patch) => props.onSaveModelSettings(card.id, patch)}
-                        onReload={() => props.onReloadModel(card.id)}
-                      />
-                    )}
+              {props.cards.filter((c) => !c.custom).map(renderCard)}
+              <p className="px-3 pt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                Custom / External Local Models
+              </p>
+              {props.cards.filter((c) => c.custom).map(renderCard)}
+              {addingLocal ? (
+                <form
+                  className="mx-1 mt-1 space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-700 dark:bg-zinc-800/60"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const v = localPath.trim();
+                    if (!v) return;
+                    props.onRegisterModel(v.startsWith("http") ? { url: v } : { path: v });
+                    setLocalPath("");
+                    setAddingLocal(false);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={localPath}
+                    onChange={(e) => setLocalPath(e.target.value)}
+                    placeholder="~/Downloads/model.gguf or https://…/model.gguf"
+                    className="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api
+                          .pickGguf()
+                          .then((r) => setLocalPath(r.path))
+                          .catch(() => undefined)
+                      }
+                      className="flex-1 rounded-lg border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:border-zinc-600 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                    >
+                      Browse…
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!localPath.trim()}
+                      className="flex-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      Add model
+                    </button>
                   </div>
-                );
-              })}
+                </form>
+              ) : (
+                <button
+                  onClick={() => setAddingLocal(true)}
+                  className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-indigo-600 hover:bg-zinc-100 dark:text-indigo-400 dark:hover:bg-zinc-800/60"
+                >
+                  <Plus size={13} /> Add local .gguf model
+                </button>
+              )}
               {props.cards.some((c) => c.downloaded) && (
                 <button
                   onClick={props.onUnloadModel}

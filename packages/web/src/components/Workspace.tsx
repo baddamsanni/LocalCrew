@@ -64,6 +64,8 @@ export interface WorkspaceProps {
   modelSettings: Record<string, import("../types").ModelSettings>;
   onSaveModelSettings: (modelId: string, patch: import("../types").ModelSettings) => void;
   onReloadModel: (id: string) => void;
+  onRegisterModel: (input: { path?: string; url?: string; label?: string }) => void;
+  onRemoveModel: (id: string) => void;
   onOpenSettings: () => void;
   onSend: (prompt: string) => void;
   onCompact: () => void;
@@ -189,6 +191,8 @@ export function Workspace(props: WorkspaceProps) {
               modelSettings={props.modelSettings}
               onSaveModelSettings={props.onSaveModelSettings}
               onReloadModel={props.onReloadModel}
+              onRegisterModel={props.onRegisterModel}
+              onRemoveModel={props.onRemoveModel}
             />
           ) : (
             <span className="text-sm font-medium">

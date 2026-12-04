@@ -22,9 +22,13 @@ export class ProviderManager {
     private config: ConfigStore,
     engine: Engine,
     activeModelId: () => string | undefined,
+    modelNameFor?: (id: string) => string,
   ) {
-    this.local = new LocalEngineProvider(engine, activeModelId, () =>
-      config.get().modelSettings?.[activeModelId() ?? ""] ?? {},
+    this.local = new LocalEngineProvider(
+      engine,
+      activeModelId,
+      () => config.get().modelSettings?.[activeModelId() ?? ""] ?? {},
+      modelNameFor,
     );
     this.openrouter = new OpenRouterProvider(config.get().openrouter, () =>
       config.get().modelSettings?.[config.get().openrouter.model] ?? {},

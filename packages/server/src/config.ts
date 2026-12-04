@@ -47,6 +47,8 @@ export interface AppConfig {
   };
   /** Custom workspace dir; defaults to ~/.localcrew/workspace. */
   workspaceDir?: string;
+  /** User-registered external .gguf models (paths anywhere on disk). */
+  customModels?: CustomModelEntry[];
   /** Sidebar connectors. */
   connectors: {
     telegram: {
@@ -74,9 +76,20 @@ export interface AppConfig {
   };
 }
 
+export interface CustomModelEntry {
+  /** Stable id, e.g. "custom-a1b2c3d4". */
+  id: string;
+  label: string;
+  /** Absolute path — may live anywhere on disk, never copied. */
+  path: string;
+  sizeBytes: number;
+  source: "custom";
+}
+
 export const DEFAULT_CONFIG: AppConfig = {
   provider: "local",
   modelSettings: {},
+  customModels: [],
   openrouter: {
     apiKey: "",
     service: "openrouter",
@@ -128,7 +141,8 @@ export class ConfigStore {
       if (!Array.isArray(connectors.localMac.allowedPaths) || connectors.localMac.allowedPaths.length === 0) {
         connectors.localMac.allowedPaths = [...DEFAULT_CONFIG.connectors.localMac.allowedPaths];
       }
-      return { ...DEFAULT_CONFIG, ...raw, openrouter, connectors };
+      const customModels = Array.isArray(raw.customModels) ? raw.customModels : [];
+      return { ...DEFAULT_CONFIG, ...raw, openrouter, connectors, customModels };
     } catch {
       return structuredClone(DEFAULT_CONFIG);
     }

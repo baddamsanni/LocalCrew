@@ -12,11 +12,12 @@ export class LocalEngineProvider implements LLMProvider {
     private engine: Engine,
     private activeModelId: () => string | undefined,
     private settings: () => ModelSettings = () => ({}),
+    private nameFor: (id: string) => string = (id) => id,
   ) {}
 
   get modelName(): string {
     const id = this.activeModelId();
-    return id ? (getModelById(id)?.name ?? id) : "none loaded";
+    return id ? (getModelById(id)?.name ?? this.nameFor(id)) : "none loaded";
   }
 
   isReady(): boolean {

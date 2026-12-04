@@ -28,6 +28,8 @@ export interface ModelCard {
   path?: string;
   downloading: boolean;
   active: boolean;
+  /** Auto-discovered or user-registered .gguf (not a built-in preset). */
+  custom?: boolean;
 }
 
 export interface ModelSelection {

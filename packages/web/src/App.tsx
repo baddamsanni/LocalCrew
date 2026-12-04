@@ -492,6 +492,18 @@ export function App() {
             .catch(() => undefined)
         }
         onReloadModel={(id) => void api.switchModel(id, true)}
+        onRegisterModel={(input) =>
+          void api
+            .registerLocalModel(input)
+            .then(refreshModels)
+            .catch(() => undefined)
+        }
+        onRemoveModel={(id) =>
+          void api
+            .removeLocalModel(id)
+            .then(refreshModels)
+            .catch(() => undefined)
+        }
         onSend={send}
         onCompact={compactCtx}
         onBackToOnboarding={() => setEntered(false)}

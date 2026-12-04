@@ -36,6 +36,11 @@ export const api = {
   hardwareStats: () => fetch("/api/hardware/stats").then(json<import("./types").HardwareStats>),
   models: () => fetch("/api/models").then(json<{ selection: ModelSelection; cards: ModelCard[] }>),
   modelSettings: () => fetch("/api/models/settings").then(json<{ settings: Record<string, import("./types").ModelSettings> }>),
+  registerLocalModel: (body: { path?: string; url?: string; label?: string }) =>
+    post<{ ok: boolean; id?: string; already?: boolean; started?: boolean }>("/api/models/local/register", body),
+  removeLocalModel: (id: string) =>
+    fetch(`/api/models/local/${id}`, { method: "DELETE" }).then(json<{ ok: boolean }>),
+  pickGguf: () => post<{ ok: boolean; path: string }>("/api/system/pick-gguf", {}),
   saveModelSettings: (modelId: string, patch: import("./types").ModelSettings) =>
     post<{ ok: boolean; settings: import("./types").ModelSettings }>("/api/models/settings", { modelId, ...patch }),
   contextUsage: (sessionId: string) => fetch(`/api/context/${sessionId}`).then(json<import("./types").ContextUsage>),

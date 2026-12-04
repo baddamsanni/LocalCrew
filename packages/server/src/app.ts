@@ -1,4 +1,7 @@
 import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
@@ -10,7 +13,7 @@ import { Downloader } from "./downloader.js";
 import { Engine, defaultContextSize } from "./engine.js";
 import { emitEvent, onEvent, type AgentMessagePayload, type ConnectorStatePayload, type TaskPayload } from "./events.js";
 import { detectHardware, memoryStats, type HardwareSpecs } from "./hardware.js";
-import { getModelById } from "./models.config.js";
+import { getModelById, MODEL_REGISTRY } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
@@ -57,7 +60,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   const downloader = new Downloader();
   const config = new ConfigStore(opts.homeDir);
   const workspace = new WorkspaceStore(config.get().workspaceDir);
-  const providers = new ProviderManager(config, engine, () => db.getActiveModel()?.id);
+  const providers = new ProviderManager(config, engine, () => db.getActiveModel()?.id, (id) =>
+    (config.get().customModels ?? []).find((c) => c.id === id)?.label ??
+    path.basename(id).replace(/\.gguf$/i, "").replace(/[-_]+/g, " "),
+  );
   const modelsDir = opts.modelsDir ?? MODELS_DIR;
 
   let cachedHardware: HardwareSpecs | undefined;
@@ -70,9 +76,69 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   const app = Fastify({ logger: false });
   const modelsDirPath = (fileName: string) => path.join(modelsDir, fileName);
 
+  // ---- Custom / discovered .gguf models -------------------------------------
+  /** Recursively find .gguf files under modelsDir (max depth 4). */
+  const discoverGgufs = (dir: string, depth = 0): string[] => {
+    if (depth > 4) return [];
+    let out: string[] = [];
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) out = out.concat(discoverGgufs(full, depth + 1));
+      else if (e.isFile() && e.name.toLowerCase().endsWith(".gguf")) out.push(full);
+    }
+    return out;
+  };
+
+  const prettyGgufName = (file: string) =>
+    path.basename(file).replace(/\.gguf$/i, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+  /**
+   * Every non-preset .gguf available to load: auto-discovered files inside
+   * modelsDir PLUS user-registered external paths from config.json.
+   */
+  const customModelEntries = (): Array<{ id: string; label: string; path: string; sizeBytes: number }> => {
+    const presetFiles = new Set(MODEL_REGISTRY.map((m) => path.resolve(modelsDirPath(m.fileName))));
+    const seen = new Map<string, { id: string; label: string; path: string; sizeBytes: number }>();
+    for (const file of discoverGgufs(modelsDir)) {
+      if (presetFiles.has(path.resolve(file))) continue;
+      const id = `local-${crypto.createHash("sha1").update(path.resolve(file)).digest("hex").slice(0, 10)}`;
+      seen.set(path.resolve(file), { id, label: prettyGgufName(file), path: file, sizeBytes: fs.statSync(file).size });
+    }
+    for (const c of config.get().customModels ?? []) {
+      if (!fs.existsSync(c.path)) continue;
+      seen.set(path.resolve(c.path), { id: c.id, label: c.label, path: c.path, sizeBytes: c.sizeBytes });
+    }
+    return [...seen.values()];
+  };
+
+  /** Resolve a model id (preset, discovered, or registered) to a .gguf path. */
+  const resolveModelPath = (modelId: string): string | undefined => {
+    const def = getModelById(modelId);
+    if (def) {
+      const p = modelsDirPath(def.fileName);
+      return fs.existsSync(p) ? p : undefined;
+    }
+    return customModelEntries().find((e) => e.id === modelId)?.path;
+  };
+
+  /** Display label for any model id — preset names, custom labels, or filename. */
+  const modelNameFor = (id: string | undefined): string => {
+    if (!id) return "none loaded";
+    const def = getModelById(id);
+    if (def) return def.name;
+    return customModelEntries().find((e) => e.id === id)?.label ?? id;
+  };
+
   const modelStatus = async () => {
     const input = await tierInput();
     const installed = new Map(db.listInstalledModels().map((m) => [m.id, m]));
+    const activeId = db.getActiveModel()?.id;
     const cards = modelCards(input).map((card) => {
       const diskPath = modelsDirPath(card.fileName);
       const onDisk = fs.existsSync(diskPath) ? diskPath : undefined;
@@ -84,9 +150,31 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         downloaded: Boolean(onDisk),
         path: onDisk,
         downloading: downloader.isDownloading(card.id),
-        active: db.getActiveModel()?.id === card.id,
+        active: activeId === card.id,
       };
     });
+    // Auto-discovered + user-registered .gguf files get their own section.
+    for (const e of customModelEntries()) {
+      if (!installed.has(e.id)) db.markModelInstalled(e.id, e.path, e.sizeBytes);
+      cards.push({
+        id: e.id,
+        name: e.label,
+        paramsB: 0,
+        quantization: "GGUF",
+        sizeBytes: e.sizeBytes,
+        fileName: path.basename(e.path),
+        url: "",
+        minRamGb: 0,
+        description: e.path,
+        recommended: false,
+        allowed: true,
+        downloaded: true,
+        path: e.path,
+        downloading: downloader.isDownloading(e.id),
+        active: activeId === e.id,
+        custom: true,
+      } as (typeof cards)[number] & { custom: boolean });
+    }
     return { selection: selectModels(input), cards };
   };
 
@@ -291,17 +379,123 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
 
   app.post<{ Body: { modelId?: string; force?: boolean } }>("/api/models/switch", async (req, reply) => {
     const modelId = req.body?.modelId;
-    const def = modelId ? getModelById(modelId) : undefined;
-    if (!def) return reply.code(404).send({ error: `Unknown model: ${modelId}` });
-    const modelPath = modelsDirPath(def.fileName);
-    if (!fs.existsSync(modelPath)) return reply.code(409).send({ error: "Model is not downloaded" });
+    if (!modelId) return reply.code(400).send({ error: "modelId required" });
+    const modelPath = resolveModelPath(modelId);
+    if (!modelPath) return reply.code(404).send({ error: `Unknown or missing model: ${modelId}` });
     if (req.body?.force) await engine.unload();
     await engine.load(modelPath);
-    db.setActiveModel(def.id);
-    emitEvent({ type: "engine:status", status: "ready", modelId: def.id });
+    db.markModelInstalled(modelId, modelPath, fs.statSync(modelPath).size);
+    db.setActiveModel(modelId);
+    emitEvent({ type: "engine:status", status: "ready", modelId });
     emitProviders();
     emitConnectors();
-    return { ok: true, active: def.id };
+    return { ok: true, active: modelId };
+  });
+
+  // ---- Custom .gguf registration --------------------------------------------
+  app.post<{ Body: { path?: string; url?: string; label?: string } }>(
+    "/api/models/local/register",
+    async (req, reply) => {
+      const b = req.body ?? {};
+
+      // Direct .gguf URL — download into modelsDir, then register it locally.
+      if (b.url) {
+        let u: URL;
+        try {
+          u = new URL(String(b.url));
+        } catch {
+          return reply.code(400).send({ error: "Invalid URL" });
+        }
+        if ((u.protocol !== "https:" && u.protocol !== "http:") || !u.pathname.toLowerCase().endsWith(".gguf")) {
+          return reply.code(400).send({ error: "URL must be a direct http(s) link to a .gguf file" });
+        }
+        const fileName = decodeURIComponent(path.basename(u.pathname)) || "custom-model.gguf";
+        const id = `custom-${crypto.createHash("sha1").update(u.toString()).digest("hex").slice(0, 10)}`;
+        const dest = path.join(modelsDir, fileName);
+        const label = b.label?.trim() || prettyGgufName(fileName);
+        if (fs.existsSync(dest)) {
+          registerCustom({ id, label, path: dest });
+          return { ok: true, already: true, id };
+        }
+        void downloader
+          .download(
+            { id, name: label, paramsB: 0, quantization: "GGUF", sizeBytes: 0, fileName, url: u.toString(), minRamGb: 0, description: "" },
+            modelsDir,
+          )
+          .then((r) => registerCustom({ id, label, path: r.path }))
+          .catch(() => undefined); // error already emitted over SSE
+        return { ok: true, started: true, id };
+      }
+
+      const p = b.path?.trim();
+      if (!p) return reply.code(400).send({ error: "path or url required" });
+      const resolved = path.resolve(expandHome(p));
+      if (!resolved.toLowerCase().endsWith(".gguf")) {
+        return reply.code(400).send({ error: "File must end with .gguf" });
+      }
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        return reply.code(404).send({ error: `File not found: ${resolved}` });
+      }
+      try {
+        fs.accessSync(resolved, fs.constants.R_OK);
+      } catch {
+        return reply.code(403).send({ error: `File is not readable: ${resolved}` });
+      }
+      const id = `custom-${crypto.createHash("sha1").update(resolved).digest("hex").slice(0, 10)}`;
+      const label = b.label?.trim() || prettyGgufName(resolved);
+      const entry = registerCustom({ id, label, path: resolved });
+      return { ok: true, id: entry.id, label: entry.label, sizeBytes: entry.sizeBytes };
+    },
+  );
+
+  /** Persist a custom model in config + db so it resolves everywhere. */
+  function registerCustom(e: { id: string; label: string; path: string }) {
+    const stat = fs.statSync(e.path);
+    const resolved = path.resolve(e.path);
+    const existing = config.get().customModels ?? [];
+    const entry = {
+      id: existing.find((c) => path.resolve(c.path) === resolved)?.id ?? e.id,
+      label: e.label,
+      path: resolved,
+      sizeBytes: stat.size,
+      source: "custom" as const,
+    };
+    config.update({ customModels: [...existing.filter((c) => path.resolve(c.path) !== resolved && c.id !== entry.id), entry] });
+    db.markModelInstalled(entry.id, resolved, stat.size);
+    emitProviders();
+    return entry;
+  }
+
+  app.delete<{ Params: { id: string } }>("/api/models/local/:id", async (req, reply) => {
+    const id = req.params.id;
+    const c = (config.get().customModels ?? []).find((m) => m.id === id);
+    if (!c) return reply.code(404).send({ error: "Only registered custom models can be removed" });
+    config.update({ customModels: (config.get().customModels ?? []).filter((m) => m.id !== id) });
+    if (db.getActiveModel()?.id === id) {
+      await engine.unload();
+      db.setActiveModel(null);
+    }
+    db.removeModel(id); // unregisters only — the user's external file is untouched
+    emitProviders();
+    emitConnectors();
+    return { ok: true };
+  });
+
+  // Native macOS file picker for .gguf files (System Events → choose file).
+  app.post("/api/system/pick-gguf", async (_req, reply) => {
+    if (process.platform !== "darwin") {
+      return reply.code(501).send({ error: "Native picker is macOS-only — paste a path instead" });
+    }
+    const run = promisify(execFile);
+    try {
+      const { stdout } = await run("osascript", [
+        "-e",
+        'POSIX path of (choose file with prompt "Choose a .gguf model file" of type {"gguf"})',
+      ]);
+      return { ok: true, path: stdout.trim() };
+    } catch {
+      return reply.code(499).send({ error: "Picker cancelled" });
+    }
   });
 
   // ---- Per-model inference settings (gear icon sliders) --------------------
