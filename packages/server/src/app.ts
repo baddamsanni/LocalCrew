@@ -9,7 +9,7 @@ import { AppDb } from "./db.js";
 import { Downloader } from "./downloader.js";
 import { Engine } from "./engine.js";
 import { emitEvent, onEvent, type AgentMessagePayload, type ConnectorStatePayload, type TaskPayload } from "./events.js";
-import { detectHardware, type HardwareSpecs } from "./hardware.js";
+import { detectHardware, memoryStats, type HardwareSpecs } from "./hardware.js";
 import { getModelById } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
@@ -215,6 +215,28 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
 
   // ---- Hardware / models ------------------------------------------------------
   app.get("/api/hardware", async () => ({ ...(await hardware()), ...(await modelStatus()) }));
+
+  // Live RAM snapshot for the top-bar pill — polled every few seconds.
+  app.get("/api/hardware/stats", async () => {
+    const stats = memoryStats();
+    const local = localBrainActive();
+    // RSS alone undercounts on Apple Silicon: the GGUF weights sit in Metal
+    // GPU buffers outside RSS, so add the loaded model's file/context size.
+    let modelGb = 0;
+    if (local && engine.activeModelPath) {
+      try {
+        modelGb = fs.statSync(engine.activeModelPath).size / 1024 ** 3;
+      } catch {
+        /* path vanished — ignore */
+      }
+    }
+    return {
+      totalRamGb: stats.totalRamGb,
+      usedRamGb: stats.usedRamGb,
+      appRamGb: local ? Math.round((stats.appRamGb + modelGb) * 10) / 10 : 0,
+      activeModelLabel: local ? (providers.active().modelName ?? "Local model") : "Cloud API",
+    };
+  });
 
   app.get("/api/models", async () => modelStatus());
 

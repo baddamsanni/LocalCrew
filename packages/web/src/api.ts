@@ -33,6 +33,7 @@ const post = <T>(path: string, body: unknown) =>
 
 export const api = {
   hardware: () => fetch("/api/hardware").then(json<HardwareResponse>),
+  hardwareStats: () => fetch("/api/hardware/stats").then(json<import("./types").HardwareStats>),
   models: () => fetch("/api/models").then(json<{ selection: ModelSelection; cards: ModelCard[] }>),
   downloadModel: (modelId: string) => post<{ ok: boolean }>("/api/models/download", { modelId }),
   switchModel: (modelId: string) => post<{ ok: boolean; active: string }>("/api/models/switch", { modelId }),

@@ -6,6 +6,7 @@ import type {
   EngineStatus,
   FeedItem,
   HardwareResponse,
+  HardwareStats,
   Mode,
   ProviderId,
   ProviderInfo,
@@ -22,6 +23,8 @@ import { SubagentPanel } from "./SubagentPanel";
 
 export interface WorkspaceProps {
   hw: HardwareResponse;
+  /** Live RAM snapshot (null until the first poll lands). */
+  ram: HardwareStats | null;
   providers: ProviderInfo[];
   sessions: ChatSessionMeta[];
   activeSessionId: string | null;
@@ -57,6 +60,27 @@ export interface WorkspaceProps {
   onOpenSettings: () => void;
   onSend: (prompt: string) => void;
   onBackToOnboarding: () => void;
+}
+
+/** Compact live-RAM pill — amber ≥85% used, red ≥95%. */
+function RamPill({ stats }: { stats: HardwareStats }) {
+  const pct = stats.totalRamGb > 0 ? stats.usedRamGb / stats.totalRamGb : 0;
+  const tone =
+    pct >= 0.95
+      ? "border-red-300 text-red-600 dark:border-red-500/40 dark:text-red-400"
+      : pct >= 0.85
+        ? "border-amber-300 text-amber-600 dark:border-amber-500/40 dark:text-amber-400"
+        : "border-zinc-200 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400";
+  const headroom = Math.max(0, stats.totalRamGb - stats.usedRamGb).toFixed(1);
+  return (
+    <span
+      className={`hidden items-center rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums sm:flex ${tone}`}
+      title={`System Used: ${stats.usedRamGb.toFixed(1)} GB\nLocal Model Footprint: ${stats.appRamGb > 0 ? `${stats.appRamGb.toFixed(1)} GB` : "—"}\nAvailable Headroom: ${headroom} GB\nBrain: ${stats.activeModelLabel}`}
+    >
+      RAM {stats.usedRamGb.toFixed(1)} / {stats.totalRamGb.toFixed(0)} GB ·{" "}
+      {stats.appRamGb > 0 ? `Model ${stats.appRamGb.toFixed(1)} GB` : "Cloud"}
+    </span>
+  );
 }
 
 const MODE_PLACEHOLDER: Record<Mode, string> = {
@@ -129,6 +153,7 @@ export function Workspace(props: WorkspaceProps) {
             <span className="hidden text-xs text-zinc-400 lg:inline">
               {props.hw.cpuModel} · {props.hw.totalRamGb} GB
             </span>
+            {props.ram && <RamPill stats={props.ram} />}
             {props.view === "chat" && (
               <button
                 onClick={props.onTogglePane}

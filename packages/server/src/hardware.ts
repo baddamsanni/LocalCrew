@@ -83,3 +83,41 @@ export async function detectHardware(): Promise<HardwareSpecs> {
   const gpu = await detectGpuBackend();
   return { ...base, gpuBackend: gpu.backend, gpuSource: gpu.source };
 }
+
+export interface MemoryStats {
+  totalRamGb: number;
+  /** Real "used" memory — active + wired + compressed on macOS (Activity Monitor parity). */
+  usedRamGb: number;
+  /** This process's RSS — includes the loaded .gguf model when a local brain is active. */
+  appRamGb: number;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+/** System memory in real use — matches Activity Monitor, not free-page accounting. */
+function systemUsedRamGb(): number {
+  if (os.platform() === "darwin") {
+    try {
+      const out = execFileSync("vm_stat", [], { encoding: "utf8", timeout: 3000 });
+      const pageSize = Number(out.match(/page size of (\d+) bytes/i)?.[1]) || 16384;
+      const pages = (key: string) =>
+        Number(out.match(new RegExp(`Pages ${key}:\\s+([\\d,]+)`))?.[1]?.replace(/,/g, "") ?? 0);
+      const bytes = (pages("active") + pages("wired down") + pages("occupied by compressor")) * pageSize;
+      if (bytes > 0) return round1(bytes / GB);
+    } catch {
+      /* fall through to os.freemem estimate */
+    }
+  }
+  return round1((os.totalmem() - os.freemem()) / GB);
+}
+
+/** Live RAM snapshot for the top-bar pill. */
+export function memoryStats(): MemoryStats {
+  return {
+    totalRamGb: round1(os.totalmem() / GB),
+    usedRamGb: systemUsedRamGb(),
+    appRamGb: round1(process.memoryUsage().rss / GB),
+  };
+}

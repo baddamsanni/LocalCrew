@@ -36,6 +36,15 @@ export interface ModelSelection {
   reason: string;
 }
 
+export interface HardwareStats {
+  totalRamGb: number;
+  /** Real "used" memory — active + wired + compressed (Activity Monitor parity). */
+  usedRamGb: number;
+  /** localcrew + loaded GGUF footprint; 0 when the brain is a Cloud API. */
+  appRamGb: number;
+  activeModelLabel: string;
+}
+
 export interface HardwareResponse extends HardwareInfo {
   selection: ModelSelection;
   cards: ModelCard[];

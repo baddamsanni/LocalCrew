@@ -41,6 +41,7 @@ export function App() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
   const [engineStatus, setEngineStatus] = useState<EngineStatus>("idle");
+  const [ramStats, setRamStats] = useState<import("./types").HardwareStats | null>(null);
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
   const [connectors, setConnectors] = useState<ConnectorState | null>(null);
   const [connectorsRefreshKey, setConnectorsRefreshKey] = useState(0);
@@ -146,6 +147,14 @@ export function App() {
     if (returning) setEntered(true);
   }, [entered, hw, settings, sessions]);
 
+  // ---- Live RAM pill: poll every 4s ---------------------------------------
+  useEffect(() => {
+    const tick = () => void api.hardwareStats().then(setRamStats).catch(() => undefined);
+    tick();
+    const t = setInterval(tick, 4000);
+    return () => clearInterval(t);
+  }, []);
+
   // ---- Global SSE bus -------------------------------------------------------
   useEffect(() => {
     sessionRef.current = activeSessionId;
@@ -169,6 +178,7 @@ export function App() {
         case "engine:status":
           setEngineStatus(evt.status);
           if (evt.status === "ready") void refreshModels().then(refreshProviders);
+          void api.hardwareStats().then(setRamStats).catch(() => undefined);
           break;
         case "agent:message":
           mergePersistedMessage(evt.message);
@@ -206,6 +216,7 @@ export function App() {
           break;
         case "provider:updated":
           setProviders(evt.providers);
+          void api.hardwareStats().then(setRamStats).catch(() => undefined);
           break;
         case "connector:updated":
           setConnectors(evt.connectors);
@@ -391,6 +402,7 @@ export function App() {
     <>
       <Workspace
         hw={hw}
+        ram={ramStats}
         providers={providers}
         sessions={sessions}
         activeSessionId={activeSessionId}
