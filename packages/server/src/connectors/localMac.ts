@@ -554,8 +554,9 @@ export class LocalMacTools {
 
 // Two accepted marker formats: our explicit <<tool:name {json}>> contract AND
 // Gemma 4's native <|tool_call>call:name {json}<tool_call|> syntax — 4B/8B
-// models fall back to native syntax despite the prompt contract.
-const MARKER_HEAD_RE = /<<tool:(\w+)|<\|tool_call>call:(?:tool:)?(\w+)/g;
+// models fall back to native syntax despite the prompt contract. `::tool:`
+// catches the stripped-`<<` variant small models occasionally emit.
+const MARKER_HEAD_RE = /(?:<<|::)tool:(\w+)|<\|tool_call>call:(?:tool:)?(\w+)/g;
 const MARKER_END_RE = /^\s*(?:>>|<tool_call\|>|<\|tool_call\|>|<\/\|tool_call>)/;
 
 /** Slice a brace-balanced JSON object starting at text[start]=="{". */

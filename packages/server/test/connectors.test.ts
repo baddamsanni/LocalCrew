@@ -101,6 +101,19 @@ describe("tool markers", () => {
   it("ignores malformed markers", () => {
     expect(parseToolCalls("<<tool:x {broken>>")).toEqual([]);
   });
+
+  it("parses the ::tool: variant small models emit", () => {
+    expect(parseToolCalls('::tool:read_attached_document{}>>')).toEqual([
+      { name: "read_attached_document", args: {} },
+    ]);
+    expect(stripToolMarkers('answer ::tool:read_word_doc{"path":"a.docx"}>> done')).toBe("answer  done");
+  });
+
+  it("parses Gemma 4 native <|tool_call>call:name{}<tool_call|> markers", () => {
+    const text = 'x <|tool_call>call:read_local_file {"path":"~/a.txt"}<tool_call|> y';
+    expect(parseToolCalls(text)).toEqual([{ name: "read_local_file", args: { path: "~/a.txt" } }]);
+    expect(stripToolMarkers(text)).toBe("x  y");
+  });
 });
 
 describe("LocalMacTools — .docx tools", () => {

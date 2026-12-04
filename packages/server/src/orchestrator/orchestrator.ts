@@ -492,7 +492,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
 
   // Marker prefixes — ours plus Gemma 4's native control tokens. The tail is
   // withheld by the longest prefix so neither can leak split across chunks.
-  const MARKS = ["<<tool:", "<|tool_call", "<tool_call|", "<|channel", "<channel|", "<|turn", "<turn|", "<|think", "<think|"];
+  const MARKS = ["<<tool:", "::tool:", "<|tool_call", "<tool_call|", "<|channel", "<channel|", "<|turn", "<turn|", "<|think", "<think|"];
   const MARK_LEN = Math.max(...MARKS.map((m) => m.length));
   const firstMark = (s: string, from: number) => {
     let idx = -1;
