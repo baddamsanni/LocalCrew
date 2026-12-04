@@ -49,6 +49,8 @@ export interface FileCard {
   /** Before/after text so "View Diff" can open the Workbench diff tab. */
   beforeText?: string;
   afterText?: string;
+  /** Original on-disk file (in-place edits) — powers "Reveal in Finder". */
+  revealPath?: string;
 }
 
 const ext = (name: string) => path.extname(name).toLowerCase();

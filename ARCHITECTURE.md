@@ -22,6 +22,14 @@ packages/web     React SPA — chat feed, Crew Brain popover, Connectors, Workbe
 (`text/event-stream; charset=utf-8`, `X-Accel-Buffering: no`). Durable changes
 also go over the global bus `GET /api/events`.
 
+Client disconnect (Stop button / tab close) aborts the run: the **response**
+socket's `close` fires an `AbortController` whose `signal` threads through
+`runChat` into every provider `generateTurn` (both `LlamaChatSession.prompt`
+and cloud `fetch` accept it — NB: `req.raw` close fires when the request
+*body* finishes, not on disconnect). Streamed tokens are persisted with
+`stopped: true`; empty turns are skipped, and a `file_ready` card that fired
+before the abort is still flushed so downloads aren't lost.
+
 ### Run-scoped SSE contract (`CrewEvent`)
 
 | event | payload | meaning |
@@ -33,7 +41,7 @@ also go over the global bus `GET /api/events`.
 | `subagent_assigned` / `subagent_chunk` / `subagent_done` | `subagent, title, text` | Builder's Architect/Executor/Reviewer |
 | `approval_required` | `approval{id, tool, summary, detail}` | mutating tool paused — see Approvals |
 | `preview` | `preview{kind, path?, backupPath?, beforeText?, afterText?, content?}` | Workbench "Preview & Diff" payload |
-| `file_ready` | `file{fileId, filename, sizeBytes, downloadUrl, diffSummary?, beforeText?, afterText?}` | attachment edit produced a downloadable file |
+| `file_ready` | `file{fileId, filename, sizeBytes, downloadUrl, diffSummary?, beforeText?, afterText?, revealPath?}` | edit produced a downloadable file card |
 | `run:done` | `sessionId, outcome, noteFile?, error?` | turn end (outcome: completed/clarify/error) |
 
 Global-bus extras: `agent:message` (persisted message), `chat:saved`,
@@ -97,7 +105,11 @@ fail closed.
 `edit_word_doc` writes a timestamped copy to `workspace/backups/` before
 mutating and returns a `preview{kind:"docx-diff", beforeText, afterText,
 backupPath}` for the Workbench; `POST /api/docx/restore` copies a backup back.
-`POST /api/system/open` shells out to the OS file handler.
+It also copies the result to `workspace/outputs/edited-<name>` and emits a
+`file_ready` card with `revealPath` set to the in-place target, so the chat
+renders Download Copy / Reveal in Finder / View Diff.
+`POST /api/system/open` shells out to the OS file handler;
+`POST /api/system/reveal-file` runs `open -R` on an allowlisted path.
 
 ## Remote Mobile MCP Bridge (`mcpServer.ts` + `links.ts` + `connectors/devinBridge.ts`)
 

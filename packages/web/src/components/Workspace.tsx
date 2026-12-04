@@ -1,4 +1,4 @@
-import { FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, UploadCloud, X } from "lucide-react";
+import { FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type {
   ChatSessionMeta,
@@ -77,6 +77,8 @@ export interface WorkspaceProps {
   onRemoveModel: (id: string) => void;
   onOpenSettings: () => void;
   onSend: (prompt: string, attachments?: UploadedAttachment[]) => void;
+  /** Abort the in-flight generation (Stop ■). */
+  onStop?: () => void;
   onUpload: (file: File) => Promise<UploadedAttachment>;
   /** Open a file card's before/after diff in the Workbench preview tab. */
   onViewDiff: (file: FileCard) => void;
@@ -335,6 +337,11 @@ export function Workspace(props: WorkspaceProps) {
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.key === "Escape" && props.running) {
+                          e.preventDefault();
+                          props.onStop?.();
+                          return;
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           send();
@@ -369,14 +376,24 @@ export function Workspace(props: WorkspaceProps) {
                           <Paperclip size={16} className={uploading ? "animate-pulse" : ""} />
                         </button>
                       </div>
-                      <button
-                        onClick={send}
-                        disabled={!canSend || !draft.trim() || uploading}
-                        className="rounded-xl bg-zinc-900 p-2 text-white hover:bg-zinc-700 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
-                        title="Send"
-                      >
-                        <SendHorizonal size={16} />
-                      </button>
+                      {props.running ? (
+                        <button
+                          onClick={props.onStop}
+                          className="rounded-xl bg-rose-600 p-2 text-white hover:bg-rose-500"
+                          title="Stop generating (Esc)"
+                        >
+                          <Square size={16} fill="currentColor" />
+                        </button>
+                      ) : (
+                        <button
+                          onClick={send}
+                          disabled={!canSend || !draft.trim() || uploading}
+                          className="rounded-xl bg-zinc-900 p-2 text-white hover:bg-zinc-700 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+                          title="Send"
+                        >
+                          <SendHorizonal size={16} />
+                        </button>
+                      )}
                     </div>
                   </div>
                   <p className="mt-1.5 flex items-center justify-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-600">

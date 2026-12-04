@@ -31,6 +31,8 @@ export interface AgentTurnOptions {
   temperature?: number;
   /** Auto-trim oldest messages when the prompt exceeds this % of contextSize (default 80). */
   compactAt?: number;
+  /** Aborts generation immediately — returns the text streamed so far. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -158,12 +160,23 @@ export class Engine {
         .map((m) => `${m.role === "user" ? "User" : m.role === "system" ? "System" : "Assistant"}: ${m.content}`)
         .join("\n\n");
 
-      return await session.prompt(transcript, {
-        grammar,
-        maxTokens: opts.maxTokens,
-        temperature: opts.temperature,
-        onTextChunk: (chunk) => opts.onToken?.(chunk),
-      });
+      let streamed = "";
+      try {
+        return await session.prompt(transcript, {
+          grammar,
+          maxTokens: opts.maxTokens,
+          temperature: opts.temperature,
+          signal: opts.signal,
+          onTextChunk: (chunk) => {
+            streamed += chunk;
+            opts.onToken?.(chunk);
+          },
+        });
+      } catch (e) {
+        // Stop button / client disconnect — keep the partial completion.
+        if (opts.signal?.aborted) return streamed;
+        throw e;
+      }
     } finally {
       await context.dispose();
     }

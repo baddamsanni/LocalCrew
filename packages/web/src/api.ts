@@ -108,6 +108,7 @@ export const api = {
   respondApproval: (id: string, approved: boolean) =>
     post<{ ok: boolean }>(`/api/approvals/${id}`, { approved }),
   openSystemPath: (path: string) => post<{ ok: boolean }>("/api/system/open", { path }),
+  revealFile: (path: string) => post<{ ok: boolean }>("/api/system/reveal-file", { path }),
   restoreDocx: (body: { path: string; backup?: string }) => post<{ ok: boolean }>("/api/docx/restore", body),
 
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
@@ -127,11 +128,13 @@ export const api = {
 export async function streamChat(
   body: { prompt: string; sessionId?: string; mode?: string; attachmentIds?: string[] },
   onEvent: (evt: CrewEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch("/api/chat/stream", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };

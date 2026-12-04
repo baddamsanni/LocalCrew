@@ -14,6 +14,8 @@ export interface TurnOptions {
   maxTokens?: number;
   /** Sampling temperature. */
   temperature?: number;
+  /** Aborts generation immediately (Stop button / client disconnect). */
+  signal?: AbortSignal;
 }
 
 /** One interchangeable "brain" for the crew: local GGUF or remote API. */

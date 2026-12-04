@@ -37,6 +37,17 @@ export class OpenRouterProvider implements LLMProvider {
   async generateTurn(opts: TurnOptions): Promise<string> {
     const { apiKey, model, baseUrl } = this.cfg;
     if (!apiKey) throw new Error("OpenRouter API key is not set (Settings → API key)");
+    try {
+      return await this.run(opts);
+    } catch (e) {
+      // Stop button / client disconnect during a non-streamed request.
+      if (opts.signal?.aborted) return "";
+      throw e;
+    }
+  }
+
+  private async run(opts: TurnOptions): Promise<string> {
+    const { apiKey, model, baseUrl } = this.cfg;
 
     const messages: ChatMessage[] = [{ role: "system", content: opts.systemPrompt }, ...opts.messages];
     const body: Record<string, unknown> = {
@@ -65,13 +76,14 @@ export class OpenRouterProvider implements LLMProvider {
         "x-title": "localcrew",
       },
       body: JSON.stringify(body),
+      signal: opts.signal,
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       throw new Error(`OpenRouter HTTP ${res.status}: ${text.slice(0, 300)}`);
     }
 
-    return opts.onToken ? this.readStream(res, opts.onToken) : this.readOnce(res);
+    return opts.onToken ? this.readStream(res, opts.onToken, opts.signal) : this.readOnce(res);
   }
 
   private async readOnce(res: Response): Promise<string> {
@@ -84,7 +96,7 @@ export class OpenRouterProvider implements LLMProvider {
   }
 
   /** Parses an OpenAI-style `data: {...}\n\n` SSE stream of delta chunks. */
-  private async readStream(res: Response, onToken: (t: string) => void): Promise<string> {
+  private async readStream(res: Response, onToken: (t: string) => void, signal?: AbortSignal): Promise<string> {
     if (!res.body) throw new Error("Empty response body");
     const decoder = new TextDecoder();
     let buffer = "";
@@ -111,13 +123,19 @@ export class OpenRouterProvider implements LLMProvider {
       }
     };
 
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      buffer += decoder.decode(chunk, { stream: true });
-      let idx: number;
-      while ((idx = buffer.indexOf("\n")) !== -1) {
-        handleLine(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 1);
+    try {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let idx: number;
+        while ((idx = buffer.indexOf("\n")) !== -1) {
+          handleLine(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 1);
+        }
       }
+    } catch (e) {
+      // Stop button / client disconnect — keep the partial completion.
+      if (signal?.aborted) return out;
+      throw e;
     }
     if (buffer.trim()) handleLine(buffer);
     return out;

@@ -59,6 +59,7 @@ export function App() {
   // Monotonic feed ordering + run-scoped locks (sessionId/mode must not drift mid-turn).
   const seqRef = useRef(0);
   const runningRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
   const sessionRef = useRef<string | null>(null);
   const nextSeq = () => seqRef.current++;
   const [dark, setDark] = useState(
@@ -299,7 +300,7 @@ export function App() {
         }
         if (m.role === "user")
           return { kind: "user", id: m.id, text: m.content, attachments: m.attachments, ts: m.ts, seq };
-        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, files: m.files, ts: m.ts, seq };
+        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, files: m.files, stopped: m.stopped, ts: m.ts, seq };
       }),
     );
     const arts = session.artifacts ?? [];
@@ -328,6 +329,8 @@ export function App() {
       // Fresh id map for this run — tokens/persisted merges can only ever hit
       // this turn's bubble, never a previous one.
       liveMapRef.current = new Map();
+      const ac = new AbortController();
+      abortRef.current = ac;
       const userMessageId = crypto.randomUUID();
       const assistantMessageId = crypto.randomUUID();
       liveMapRef.current.set("assistant", assistantMessageId);
@@ -346,7 +349,9 @@ export function App() {
       setRunning(true);
       setRunStatus(null);
       if (lockedMode === "builder") setSubagents([]);
-      void streamChat({ prompt, sessionId: lockedSession ?? undefined, mode: lockedMode, attachmentIds: atts?.map((a) => a.attachmentId) }, (evt) => {
+      void streamChat(
+        { prompt, sessionId: lockedSession ?? undefined, mode: lockedMode, attachmentIds: atts?.map((a) => a.attachmentId) },
+        (evt) => {
         switch (evt.type) {
           case "run:started":
             sessionRef.current = evt.sessionId;
@@ -420,11 +425,15 @@ export function App() {
             }
             break;
         }
-      })
+        },
+        ac.signal,
+      )
         .catch((e) => {
+          if (ac.signal.aborted) return; // user pressed Stop — partial reply stays
           setFeed((f) => [...f, { kind: "agent", agent: "system", text: String(e), status: "done", persisted: true, ts: now(), seq: nextSeq() }]);
         })
         .finally(() => {
+          abortRef.current = null;
           runningRef.current = false;
           setRunning(false);
           setRunStatus(null);
@@ -434,6 +443,14 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeSessionId, mode],
   );
+
+  /** Stop (■) — aborts the fetch; backend close-event aborts the model too. */
+  const stop = useCallback(() => {
+    abortRef.current?.abort();
+    updateLiveAgent("assistant", (it) => ({ ...it, status: "done", activity: undefined, stopped: true }));
+    setRunning(false);
+    setRunStatus(null);
+  }, []);
 
   const respondApproval = useCallback((id: string, approved: boolean) => {
     // Optimistic mark; the approval:resolved bus event confirms it.
@@ -596,6 +613,7 @@ export function App() {
             .catch(() => undefined)
         }
         onSend={send}
+        onStop={stop}
         onUpload={uploadAttachment}
         onViewDiff={viewDiff}
         onCompact={compactCtx}

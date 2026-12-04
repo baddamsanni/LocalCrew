@@ -24,6 +24,8 @@ export interface SessionMessage {
   attachments?: Array<{ id: string; filename: string; sizeBytes?: number; mimeType?: string }>;
   /** Downloadable output files produced for this turn (file_ready cards). */
   files?: FileCard[];
+  /** User pressed Stop mid-generation — partial reply. */
+  stopped?: boolean;
 }
 
 /** Cached condensation of older turns — covers messages with seq ≤ upToSeq. */

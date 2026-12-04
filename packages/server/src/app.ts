@@ -16,7 +16,7 @@ import { emitEvent, onEvent, type AgentMessagePayload, type ConnectorStatePayloa
 import { detectHardware, memoryStats, type HardwareSpecs } from "./hardware.js";
 import { getModelById, MODEL_REGISTRY } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
-import { openPath } from "./openPath.js";
+import { openPath, revealPath } from "./openPath.js";
 import { AttachmentStore, MAX_UPLOAD_BYTES, type FileCard } from "./attachments.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
 import { sendToLocalDevin } from "./connectors/devinBridge.js";
@@ -214,6 +214,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       await telegram.sendDocument(chatId, filePath, caption);
     },
     backupDir: () => path.join(workspace.dir, "backups"),
+    outputsDir: () => path.join(workspace.dir, "outputs"),
   });
 
   const webTools = new WebBrowserTools({
@@ -1045,6 +1046,18 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   });
 
   // ---- Preview & Diff helpers ----------------------------------------------------------
+  app.post<{ Body: { path?: string } }>("/api/system/reveal-file", async (req, reply) => {
+    const p = req.body?.path?.trim();
+    if (!p) return reply.code(400).send({ error: "path is required" });
+    const resolved = path.resolve(expandHome(p));
+    if (!macTools.isAllowed(resolved)) {
+      return reply.code(403).send({ error: "Path is outside the approved folders" });
+    }
+    if (!fs.existsSync(resolved)) return reply.code(404).send({ error: "file not found" });
+    revealPath(resolved);
+    return { ok: true };
+  });
+
   app.post<{ Body: { path?: string } }>("/api/system/open", async (req, reply) => {
     const target = req.body?.path ? expandHome(String(req.body.path)) : "";
     if (!target || !fs.existsSync(target)) return reply.code(404).send({ error: "file not found" });
@@ -1207,6 +1220,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     const pendingFiles: FileCard[] = [];
 
     const say = (agent: ChatAgent, content: string) => {
+      // Skip empty turns (e.g. Stop pressed before the first token).
+      if (!content.trim() && pendingFiles.length === 0) return;
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
       const messageId = crypto.randomUUID();
       const files = pendingFiles.length ? pendingFiles.splice(0) : undefined;
@@ -1219,6 +1234,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         ts: new Date().toISOString(),
         modelUsed: provider.modelName,
         files,
+        ...(abort.signal.aborted ? { stopped: true } : {}),
       } satisfies SessionMessage);
     };
 
@@ -1233,11 +1249,19 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     });
 
     reply.raw.writeHead(200, SSE_HEADERS);
+    // Stop button / tab close — abort every model turn immediately and stop
+    // writing to the dead socket. NB: the disconnect signal is the RESPONSE
+    // 'close' — req 'close' fires when the request body finishes, which would
+    // kill every run instantly.
+    const abort = new AbortController();
+    const dead = () => reply.raw.destroyed || reply.raw.writableEnded;
+    reply.raw.on("close", () => abort.abort());
     // Buffer the crew's run:done so we can attach noteFile before sending one
     // consolidated completion event.
     let pendingDone: CrewEvent | undefined;
     const runIdRef = { id: "" };
     const write = (evt: CrewEvent) => {
+      if (dead()) return;
       if (evt.runId) runIdRef.id = evt.runId;
       if (evt.type === "file_ready") pendingFiles.push(evt.file);
       if (evt.type === "run:done") pendingDone = evt;
@@ -1274,6 +1298,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
             }
           : undefined,
         provider,
+        signal: abort.signal,
         emit: write,
         recordMessage: say,
         recordArtifact: (a) => {
@@ -1322,7 +1347,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         });
       }
 
-      if (pendingDone) reply.raw.write(`data: ${JSON.stringify(pendingDone)}\n\n`);
+      if (pendingDone && !dead()) reply.raw.write(`data: ${JSON.stringify(pendingDone)}\n\n`);
       if (task) {
         const finalStatus = result.outcome === "completed" ? "done" : result.outcome === "clarify" ? "waiting" : "failed";
         const updated = db.updateTaskStatus(task.id, finalStatus);
@@ -1330,6 +1355,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       }
       emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
     } finally {
+      // Abort can kill the run before the next say() — don't lose a file card
+      // that already fired.
+      if (pendingFiles.length) say("system", "");
       reply.raw.end();
     }
   });

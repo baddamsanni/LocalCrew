@@ -31,6 +31,8 @@ export interface ToolResult {
     diffSummary?: string;
     beforeText?: string;
     afterText?: string;
+    /** Original on-disk path for in-place edits — powers "Reveal in Finder". */
+    revealPath?: string;
   };
 }
 
@@ -76,6 +78,8 @@ export class LocalMacTools {
       sendDocument?: (filePath: string, caption?: string) => Promise<void>;
       /** Folder for automatic pre-edit backups (workspace/backups). */
       backupDir?: () => string;
+      /** Folder for downloadable edited copies (workspace/outputs). */
+      outputsDir?: () => string;
     },
   ) {}
 
@@ -436,6 +440,33 @@ export class LocalMacTools {
       fs.writeFileSync(target, out);
       summary.unshift(`wrote ${target}`);
       if (backupPath) summary.push(`backup: ${backupPath}`);
+
+      // Copy into workspace/outputs so the chat's Word Document Card can offer
+      // a "Download Copy" link while the original stays edited in place.
+      const outputsDir = this.opts.outputsDir?.();
+      let fileReady: ToolResult["fileReady"];
+      if (outputsDir) {
+        try {
+          fs.mkdirSync(outputsDir, { recursive: true });
+          const outName = `edited-${path.basename(target)}`;
+          const outCopy = path.join(outputsDir, outName);
+          fs.copyFileSync(target, outCopy);
+          const stat = fs.statSync(outCopy);
+          const afterText = paragraphTexts(docXml).join("\n");
+          fileReady = {
+            fileId: outName,
+            filename: outName,
+            sizeBytes: stat.size,
+            downloadUrl: `/api/files/download/${encodeURIComponent(outName)}`,
+            diffSummary: summary.filter((s) => !s.startsWith("wrote ") && !s.startsWith("backup:")).join("; "),
+            beforeText,
+            afterText,
+            revealPath: target,
+          };
+        } catch {
+          /* card is best-effort — the in-place edit already succeeded */
+        }
+      }
       return {
         ok: true,
         result: summary.join("\n"),
@@ -446,6 +477,7 @@ export class LocalMacTools {
           beforeText,
           afterText: paragraphTexts(docXml).join("\n"),
         },
+        ...(fileReady ? { fileReady } : {}),
       };
     } catch (e) {
       return { ok: false, error: `Edit failed for ${resolved}: ${e instanceof Error ? e.message : e}` };

@@ -35,6 +35,7 @@ export class LocalEngineProvider implements LLMProvider {
       messages: opts.messages,
       jsonSchema: opts.jsonSchema,
       onToken: opts.onToken,
+      signal: opts.signal,
       // User sliders override orchestrator defaults when set.
       maxTokens: s.maxTokens ?? opts.maxTokens,
       contextSize: s.contextSize,

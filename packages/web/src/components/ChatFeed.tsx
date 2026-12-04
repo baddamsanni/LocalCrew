@@ -1,5 +1,6 @@
-import { Bot, Check, Diff, Download, FileCheck, FileText, Hammer, Info, Paperclip, ShieldQuestion, X } from "lucide-react";
+import { Bot, Check, Diff, Download, FileCheck, FileText, FolderOpen, Hammer, Info, Paperclip, ShieldQuestion, X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { api } from "../api";
 import { md } from "../markdown";
 import type { ChatAgent, FeedItem, FileCard } from "../types";
 
@@ -34,6 +35,11 @@ function AgentBubble({ item, onViewDiff }: { item: Extract<FeedItem, { kind: "ag
           {item.status === "writing" && (
             <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-zinc-400 align-middle" />
           )}
+          {item.stopped && (
+            <span className="mt-1 inline-block rounded-full bg-zinc-500/10 px-2 py-0.5 text-[10px] font-medium text-zinc-400 dark:text-zinc-500">
+              ■ Stopped
+            </span>
+          )}
         </div>
         {item.files?.map((f) => <FileCardView key={f.fileId} file={f} onViewDiff={onViewDiff} />)}
       </div>
@@ -65,8 +71,17 @@ function FileCardView({ file, onViewDiff }: { file: FileCard; onViewDiff?: (file
           download={file.filename}
           className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
         >
-          <Download size={12} /> Download
+          <Download size={12} /> {file.revealPath ? "Download Copy" : "Download"}
         </a>
+        {file.revealPath && (
+          <button
+            onClick={() => void api.revealFile(file.revealPath!).catch(() => undefined)}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            title={file.revealPath}
+          >
+            <FolderOpen size={12} /> Reveal in Finder
+          </button>
+        )}
         {file.beforeText !== undefined && file.afterText !== undefined && (
           <button
             onClick={() => onViewDiff?.(file)}

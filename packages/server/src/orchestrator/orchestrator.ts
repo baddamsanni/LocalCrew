@@ -48,6 +48,7 @@ export type CrewEvent =
         diffSummary?: string;
         beforeText?: string;
         afterText?: string;
+        revealPath?: string;
       };
     }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
@@ -115,6 +116,8 @@ export interface RunChatOptions {
   /** Documents the user attached to this chat turn (from /api/chat/upload). */
   attachments?: Array<{ id: string; filename: string; sizeBytes: number; pageCount?: number }>;
   provider: LLMProvider;
+  /** Aborts every model turn immediately (Stop button / client disconnect). */
+  signal?: AbortSignal;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
   recordMessage: (agent: ChatAgent, content: string) => void;
@@ -507,6 +510,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       systemPrompt: sys(systemPrompt),
       messages,
       maxTokens,
+      signal: opts.signal,
       onToken: (t) => {
         acc += t;
         const markIdx = firstMark(acc, flushed);
@@ -590,6 +594,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         systemPrompt: sys(systemPrompt),
         messages: msgs,
         maxTokens,
+        signal: opts.signal,
         onToken: (t) => {
           raw += t;
           const markIdx = firstMark(raw, flushed);
@@ -610,6 +615,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         },
       });
       lastText = raw || text;
+      if (opts.signal?.aborted) break; // Stop pressed — keep what streamed
       const calls = parseToolCalls(lastText);
       const visible = stripToolMarkers(lastText);
       if (calls.length === 0) {
@@ -674,12 +680,14 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         systemPrompt: sys(SUBAGENT_PROMPTS[subagent].system),
         messages,
         maxTokens: MAX_TOKENS.sub,
+        signal: opts.signal,
         onToken: (t) => {
           acc += t;
           emit({ type: "subagent_chunk", runId, subagent, text: t });
         },
       });
       const out = acc || text;
+      if (opts.signal?.aborted) return out; // Stop pressed — keep partial
       if (!out.trim()) {
         if (attempt === 0) emit({ type: "run:status", runId, label: `${label} returned nothing — retrying…` });
         continue;
@@ -745,6 +753,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       messages: historyTail(4).concat({ role: "user", content: promptText }),
       jsonSchema: PLAN_SCHEMA,
       maxTokens: MAX_TOKENS.plan,
+      signal: opts.signal,
     });
     emit({ type: "agent:status", runId, agent: "builder", status: "done" });
 

@@ -124,6 +124,8 @@ export interface SessionMessage {
   attachments?: Array<{ id: string; filename: string; sizeBytes?: number; mimeType?: string }>;
   /** Downloadable output files produced for this turn. */
   files?: FileCard[];
+  /** User pressed Stop mid-generation — partial reply. */
+  stopped?: boolean;
 }
 
 /** A document uploaded via the paperclip / drag-drop (parsed server-side). */
@@ -145,6 +147,8 @@ export interface FileCard {
   diffSummary?: string;
   beforeText?: string;
   afterText?: string;
+  /** Original on-disk path for in-place edits — powers "Reveal in Finder". */
+  revealPath?: string;
 }
 
 export interface SubagentArtifact {
@@ -351,6 +355,8 @@ export type FeedItem =
       activity?: string;
       /** Download cards produced this turn (file_ready). */
       files?: FileCard[];
+      /** User pressed Stop mid-stream — partial reply kept. */
+      stopped?: boolean;
       persisted?: boolean;
       ts: string;
       seq: number;

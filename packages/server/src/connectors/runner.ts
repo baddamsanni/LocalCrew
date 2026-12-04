@@ -17,6 +17,8 @@ export interface ConnectorTurnOptions {
   /** Persist each assistant turn (visible text, markers stripped). */
   recordAssistant?: (text: string) => void;
   maxRounds?: number;
+  /** Aborts generation immediately. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -32,7 +34,7 @@ export async function runConnectorTurn(opts: ConnectorTurnOptions): Promise<stri
   const replies: string[] = [];
 
   for (let round = 0; round < max; round++) {
-    const text = await opts.provider.generateTurn({ systemPrompt, messages, maxTokens: 2048 });
+    const text = await opts.provider.generateTurn({ systemPrompt, messages, maxTokens: 2048, signal: opts.signal });
     const visible = stripToolMarkers(text);
     if (visible) {
       replies.push(visible);
