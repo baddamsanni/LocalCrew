@@ -26,6 +26,17 @@ export type CrewEvent =
   | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
   | { type: "subagent_chunk"; runId: string; subagent: SubAgent; text: string }
   | { type: "subagent_done"; runId: string; subagent: SubAgent }
+  | {
+      type: "approval_required";
+      runId: string;
+      approval: { id: string; tool: string; summary: string; detail: Record<string, unknown> };
+    }
+  | { type: "approval_resolved"; runId: string; approvalId: string; approved: boolean }
+  | {
+      type: "preview";
+      runId: string;
+      preview: { kind: string; path?: string; backupPath?: string; beforeText?: string; afterText?: string; title?: string; content?: string };
+    }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
 export interface Subtask {
@@ -465,6 +476,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         emit({ type: "run:status", runId, label: toolLabel(call) });
         used.push(call.name);
         const r = await opts.tools!.execute(call);
+        if (r.preview) emit({ type: "preview", runId, preview: r.preview });
         results.push(`<tool_result name="${call.name}">${r.ok ? r.result : `ERROR: ${r.error}`}</tool_result>`);
       }
       msgs.push({ role: "user", content: `Tool results:\n${results.join("\n")}\n\nNow answer the user using this real data — or call another tool.` });
@@ -635,6 +647,8 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     result.deliverable = polished;
     result.final = polished;
     result.outcome = "completed";
+    // Surface the deliverable in the Workbench "Preview & Diff" tab.
+    emit({ type: "preview", runId, preview: { kind: "markdown", title: result.title ?? "Deliverable", content: polished } });
     emit({ type: "run:done", runId, sessionId, outcome: "completed" });
     return result;
   } catch (err) {

@@ -14,6 +14,7 @@ import type {
   FeedItem,
   HardwareResponse,
   Mode,
+  PreviewPayload,
   ProviderId,
   ProviderInfo,
   SubagentState,
@@ -52,7 +53,9 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("qa");
   const [paneOpen, setPaneOpen] = useState(false);
+  const [paneTab, setPaneTab] = useState<"agents" | "preview">("agents");
   const [subagents, setSubagents] = useState<SubagentState[]>([]);
+  const [previews, setPreviews] = useState<PreviewPayload[]>([]);
   // Monotonic feed ordering + run-scoped locks (sessionId/mode must not drift mid-turn).
   const seqRef = useRef(0);
   const runningRef = useRef(false);
@@ -249,6 +252,15 @@ export function App() {
           setProviders(evt.providers);
           void api.hardwareStats().then(setRamStats).catch(() => undefined);
           break;
+        case "approval:resolved":
+          setFeed((f) =>
+            f.map((it) =>
+              it.kind === "approval" && it.id === evt.approvalId && !it.resolved
+                ? { ...it, resolved: evt.approved ? ("approved" as const) : ("denied" as const) }
+                : it,
+            ),
+          );
+          break;
         case "connector:updated":
           setConnectors(evt.connectors);
           setConnectorsRefreshKey((k) => k + 1);
@@ -263,6 +275,8 @@ export function App() {
     setActiveSessionId(null);
     setFeed([]);
     setSubagents([]);
+    setPreviews([]);
+    setPaneTab("agents");
     setPaneOpen(false);
     setRunStatus(null);
     setView("chat");
@@ -289,6 +303,8 @@ export function App() {
     );
     const arts = session.artifacts ?? [];
     setSubagents(arts.map((a) => ({ name: a.name, title: a.title, output: a.output, status: "done" })));
+    setPreviews([]);
+    setPaneTab("agents");
     setPaneOpen(arts.length > 0);
   }, []);
 
@@ -358,6 +374,26 @@ export function App() {
           case "subagent_done":
             setSubagents((ss) => ss.map((s) => (s.name === evt.subagent ? { ...s, status: "done" } : s)));
             break;
+          case "approval_required":
+            setFeed((f) => [
+              ...f,
+              {
+                kind: "approval",
+                id: evt.approval.id,
+                tool: evt.approval.tool,
+                summary: evt.approval.summary,
+                detail: evt.approval.detail,
+                ts: now(),
+                seq: nextSeq(),
+              },
+            ]);
+            updateLiveAgent("assistant", (it) => ({ ...it, activity: "Waiting for your approval…" }));
+            break;
+          case "preview":
+            setPreviews((ps) => [...ps, evt.preview]);
+            setPaneTab("preview");
+            setPaneOpen(true);
+            break;
           case "run:done":
             setRunning(false);
             setRunStatus(null);
@@ -387,6 +423,28 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeSessionId, mode],
   );
+
+  const respondApproval = useCallback((id: string, approved: boolean) => {
+    // Optimistic mark; the approval:resolved bus event confirms it.
+    setFeed((f) =>
+      f.map((it) =>
+        it.kind === "approval" && it.id === id ? { ...it, resolved: approved ? ("approved" as const) : ("denied" as const) } : it,
+      ),
+    );
+    void api.respondApproval(id, approved).catch(() =>
+      setFeed((f) => f.map((it) => (it.kind === "approval" && it.id === id ? { ...it, resolved: undefined } : it))),
+    );
+  }, []);
+
+  const openFile = useCallback((path: string) => {
+    void api.openSystemPath(path).catch(() => undefined);
+  }, []);
+
+  const restoreBackup = useCallback((path: string, backup?: string) => {
+    void api.restoreDocx({ path, backup }).then(() => {
+      setPreviews((ps) => ps.map((p) => (p.path === path ? { ...p, title: `${p.title ?? "File"} (restored)` } : p)));
+    }).catch(() => undefined);
+  }, []);
 
   const selectProvider = useCallback((id: ProviderId) => {
     void api.setProvider(id).then((r) => setProviders(r.providers));
@@ -461,7 +519,9 @@ export function App() {
         connectorsRefreshKey={connectorsRefreshKey}
         mode={mode}
         paneOpen={paneOpen}
+        paneTab={paneTab}
         subagents={subagents}
+        previews={previews}
         cloud={{
           service: settings.openrouter.service,
           model: settings.openrouter.model,
@@ -470,6 +530,10 @@ export function App() {
         }}
         onModeChange={setMode}
         onTogglePane={() => setPaneOpen((o) => !o)}
+        onPaneTab={setPaneTab}
+        onOpenFile={openFile}
+        onRestoreBackup={restoreBackup}
+        onRespondApproval={respondApproval}
         onNav={setView}
         onNewChat={newChat}
         onSelectSession={(id) => void selectSession(id)}

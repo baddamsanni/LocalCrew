@@ -81,10 +81,26 @@ export const api = {
   connectors: () => fetch("/api/connectors").then(json<ConnectorState>),
   setTelegram: (body: { action?: "connect" | "disconnect"; botToken?: string; allowedChatId?: number | null }) =>
     post<{ ok: boolean }>("/api/connectors/telegram", body),
-  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[] }) =>
+  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean }) =>
     post<{ ok: boolean }>("/api/connectors/localmac", body),
   setWebBrowser: (body: { enabled?: boolean; engine?: "auto" | "headless" }) =>
     post<{ ok: boolean }>("/api/connectors/webbrowser", body),
+  upsertMcpServer: (body: {
+    id?: string;
+    name?: string;
+    transport?: "stdio" | "http";
+    command?: string;
+    args?: string[];
+    url?: string;
+    enabled?: boolean;
+    localOnly?: boolean;
+  }) => post<{ ok: boolean; server?: unknown }>("/api/connectors/mcp", body),
+  deleteMcpServer: (id: string) =>
+    fetch(`/api/connectors/mcp/${id}`, { method: "DELETE" }).then(json<{ ok: boolean }>),
+  respondApproval: (id: string, approved: boolean) =>
+    post<{ ok: boolean }>(`/api/approvals/${id}`, { approved }),
+  openSystemPath: (path: string) => post<{ ok: boolean }>("/api/system/open", { path }),
+  restoreDocx: (body: { path: string; backup?: string }) => post<{ ok: boolean }>("/api/docx/restore", body),
 
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),

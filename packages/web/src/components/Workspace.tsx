@@ -9,6 +9,7 @@ import type {
   HardwareResponse,
   HardwareStats,
   Mode,
+  PreviewPayload,
   ProviderId,
   ProviderInfo,
   SubagentState,
@@ -46,10 +47,16 @@ export interface WorkspaceProps {
   connectorsRefreshKey: number;
   mode: Mode;
   paneOpen: boolean;
+  paneTab: "agents" | "preview";
   subagents: SubagentState[];
+  previews: PreviewPayload[];
   cloud: CloudCfg;
   onModeChange: (m: Mode) => void;
   onTogglePane: () => void;
+  onPaneTab: (tab: "agents" | "preview") => void;
+  onOpenFile: (path: string) => void;
+  onRestoreBackup: (path: string, backup?: string) => void;
+  onRespondApproval: (id: string, approved: boolean) => void;
   onNav: (v: NavView) => void;
   onNewChat: () => void;
   onSelectSession: (id: string) => void;
@@ -225,6 +232,7 @@ export function Workspace(props: WorkspaceProps) {
               <ChatFeed
                 items={props.feed}
                 runStatus={props.runStatus}
+                onRespondApproval={props.onRespondApproval}
                 empty={
                   <div className="max-w-sm text-center">
                     <h2 className="text-lg font-medium">What should the crew work on?</h2>
@@ -287,7 +295,14 @@ export function Workspace(props: WorkspaceProps) {
 
             {showPane && (
               <div className="w-1/2 shrink-0 border-l border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/40">
-                <SubagentPanel subagents={props.subagents} />
+                <SubagentPanel
+                  subagents={props.subagents}
+                  previews={props.previews}
+                  tab={props.paneTab}
+                  onTab={props.onPaneTab}
+                  onOpenFile={props.onOpenFile}
+                  onRestore={props.onRestoreBackup}
+                />
               </div>
             )}
           </div>

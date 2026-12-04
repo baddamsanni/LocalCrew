@@ -13,6 +13,14 @@ export interface ToolResult {
   ok: boolean;
   result?: string;
   error?: string;
+  /** Optional rich payload for the Workbench "Preview & Diff" tab. */
+  preview?: {
+    kind: "docx-diff";
+    path: string;
+    backupPath?: string;
+    beforeText: string;
+    afterText: string;
+  };
 }
 
 const MAX_READ_BYTES = 512 * 1024;
@@ -353,6 +361,7 @@ export class LocalMacTools {
       const file = zip.file("word/document.xml");
       if (!file) return { ok: false, error: `${resolved} has no word/document.xml (not a valid .docx)` };
       let docXml = await file.async("string");
+      const beforeText = paragraphTexts(docXml).join("\n");
 
       const summary: string[] = [];
       for (const r of replacements) {
@@ -416,7 +425,17 @@ export class LocalMacTools {
       fs.writeFileSync(target, out);
       summary.unshift(`wrote ${target}`);
       if (backupPath) summary.push(`backup: ${backupPath}`);
-      return { ok: true, result: summary.join("\n") };
+      return {
+        ok: true,
+        result: summary.join("\n"),
+        preview: {
+          kind: "docx-diff",
+          path: target,
+          backupPath,
+          beforeText,
+          afterText: paragraphTexts(docXml).join("\n"),
+        },
+      };
     } catch (e) {
       return { ok: false, error: `Edit failed for ${resolved}: ${e instanceof Error ? e.message : e}` };
     }

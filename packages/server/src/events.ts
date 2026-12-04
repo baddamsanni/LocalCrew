@@ -12,6 +12,7 @@ export type ServerEvent =
   | { type: "chat:deleted"; sessionId: string }
   | { type: "note:created"; note: NoteMetaPayload }
   | { type: "provider:updated"; providers: ProviderInfoPayload[] }
+  | { type: "approval:resolved"; approvalId: string; approved: boolean }
   | { type: "connector:updated"; connectors: ConnectorStatePayload };
 
 export interface ConnectorStatePayload {
@@ -31,10 +32,24 @@ export interface ConnectorStatePayload {
     /** Locked because a cloud brain is active. */
     locked: boolean;
     allowedPaths: string[];
+    /** Skip Approve/Deny cards for mutating local actions. */
+    autoApprove: boolean;
   };
   webBrowser: {
     enabled: boolean;
     engine: "auto" | "headless";
+  };
+  mcp: {
+    servers: Array<{
+      id: string;
+      name: string;
+      transport: "stdio" | "http";
+      enabled: boolean;
+      localOnly: boolean;
+      connected: boolean;
+      error?: string;
+      toolCount: number;
+    }>;
   };
 }
 

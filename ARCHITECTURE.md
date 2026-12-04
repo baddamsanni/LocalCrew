@@ -1,0 +1,151 @@
+# localcrew — Architecture
+
+Zero-dependency, `npx`-runnable local multi-agent app. A Fastify server serves a
+built React SPA and all state lives under `LOCALCREW_HOME` (default
+`~/.localcrew/`): `config.json`, `app.db` (sqlite), `models/` (.gguf weights),
+`workspace/` (chat sessions, notes, artifacts, docx backups).
+
+## Monorepo
+
+```
+packages/cli     npx entry point — bundles the server, spawns it, opens the browser
+packages/server  Fastify API, orchestrator, connectors, tool registry, engine
+packages/web     React SPA — chat feed, Crew Brain popover, Connectors, Workbench
+```
+
+`npm run build` compiles server (`tsc`) and web (`vite`), then
+`scripts/copy-web.mjs` copies `web/dist` into `server/dist/web`.
+
+## Request / event flow
+
+`POST /api/chat/stream` runs one turn and answers with an **SSE stream**
+(`text/event-stream; charset=utf-8`, `X-Accel-Buffering: no`). Durable changes
+also go over the global bus `GET /api/events`.
+
+### Run-scoped SSE contract (`CrewEvent`)
+
+| event | payload | meaning |
+|---|---|---|
+| `run:started` | `runId, sessionId, mode` | turn begins |
+| `run:status` | `label` | live activity pills ("Scanning ~/Downloads…") |
+| `agent:status` | `agent, status` | thinking / writing / done |
+| `agent:token` | `agent, text` | one LLM token delta — never buffered |
+| `subagent_assigned` / `subagent_chunk` / `subagent_done` | `subagent, title, text` | Builder's Architect/Executor/Reviewer |
+| `approval_required` | `approval{id, tool, summary, detail}` | mutating tool paused — see Approvals |
+| `preview` | `preview{kind, path?, backupPath?, beforeText?, afterText?, content?}` | Workbench "Preview & Diff" payload |
+| `run:done` | `sessionId, outcome, noteFile?, error?` | turn end (outcome: completed/clarify/error) |
+
+Global-bus extras: `agent:message` (persisted message), `chat:saved`,
+`task:updated`, `note:created`, `download:*`, `engine:status`,
+`provider:updated`, `connector:updated`, `approval:resolved`.
+
+Message ordering: every feed item carries a unique `messageId`
+(`crypto.randomUUID`) plus a monotonic `seq`; render order is by `seq`, never
+clocks, so later events can never overwrite earlier bubbles.
+
+## Orchestrator (`orchestrator/orchestrator.ts`)
+
+- **Q&A** — single conversational turn, no task plumbing.
+- **Agent** — one autonomous turn with the tool loop enabled.
+- **Builder** — plan JSON → Architect (spec) → Executor (draft) → Reviewer
+  (polish), each streamed into the Workbench.
+
+`toolTurn` streams tokens live while withholding the last 7 chars so a
+`<<tool:…>>` marker split across chunks never leaks. Detected markers run
+through the registry, then the results are appended and the loop continues.
+
+## Tool Registry (`tools/registry.ts`)
+
+Every tool — built-in or MCP — is a `ToolSpec`:
+
+```ts
+{ name, description, parametersSchema,
+  requiresLocalBrain,   // true ⇒ invisible & refused on a cloud brain
+  requiresApproval,     // true ⇒ approval card unless auto-approve
+  enabled?,             // live connector gate
+  describeCall(args),   // one-line card/pill summary
+  run(call) }           // never throws — {ok,result} | {ok:false,error}
+```
+
+- `registry.available(ctx)` — what the model may see this turn.
+- `registry.execute(call, ctx)` — gate → approval → dispatch.
+- Approval-gated today: `edit_word_doc`, `send_file_to_telegram`.
+  `connectors.localMac.autoApprove` skips the cards.
+- MCP servers register `mcp_<id>_<tool>` specs at connect time;
+  `unregisterByPrefix` removes a whole server on disable/delete.
+
+### Approvals
+
+`requiresApproval` + no `autoApprove` ⇒ `registry.execute` suspends on
+`ctx.requestApproval(req)`. app.ts resolves it via
+`POST /api/approvals/:id {approved}`; the card is emitted as
+`approval_required` on the run stream and `approval:resolved` on the global bus.
+Deny returns `{ok:false, error:"Action denied…"}` to the model, which narrates
+the cancellation. Headless paths (Telegram) attach no approver ⇒ gated tools
+fail closed.
+
+## Connectors (`connectors/`)
+
+| connector | tools | brain lock |
+|---|---|---|
+| Local Mac (`localMac.ts`) | file search/list/read, `read_word_doc`, `edit_word_doc` (+backup +preview), `get_system_ram_and_top_apps`, `send_file_to_telegram` | local GGUF only |
+| Web Browser (`webBrowser.ts`) | `scrape_webpage` (SSRF-blocked, readability→markdown, Chrome fallback), `scrape_multiple_urls` | any |
+| MCP (`mcp.ts`) | `tools/list` → `mcp_<id>_*` dynamic specs over stdio JSON-RPC or streamable-HTTP | per-server `localOnly` (default ON for stdio) |
+| Telegram (`telegram.ts`) | inbound prompts via `runConnectorTurn` | reuses registry ctx |
+
+`edit_word_doc` writes a timestamped copy to `workspace/backups/` before
+mutating and returns a `preview{kind:"docx-diff", beforeText, afterText,
+backupPath}` for the Workbench; `POST /api/docx/restore` copies a backup back.
+`POST /api/system/open` shells out to the OS file handler.
+
+## Privacy invariants
+
+1. `requiresLocalBrain` tools are stripped from `describeForPrompt` **and**
+   refused in `execute` while `providers.activeId() !== "local"` or no local
+   model is loaded — defense in depth.
+2. Local Mac paths are confined to `connectors.localMac.allowedPaths`
+   (symlink-resolved, traversal-rejected).
+3. `scrape_webpage` refuses loopback/RFC1918/link-local/`.local` hosts.
+4. `localOnly` MCP servers suspend on cloud brains exactly like Local Mac.
+5. `/api/docx/restore` only accepts sources inside `workspace/backups/`.
+
+## Context management
+
+`context.ts` estimates tokens (chars ÷ 4), folds old turns into a cached
+rolling summary via `prepareContext`, and `runChat` hard-trims to
+`contextSize × compactAt%` before llama.cpp — so context-shift compression
+never fires. `POST /api/context/compact` triggers `compactNow` on demand.
+
+## Config (`~/.localcrew/config.json`)
+
+```jsonc
+{
+  "provider": "local" | "openrouter",
+  "openrouter": { "apiKey", "service", "model", "models", "customModels" },
+  "modelSettings": { "<modelId>": { "contextSize", "maxTokens", "temperature", "compactAt" } },
+  "customModels": [{ "id", "label", "path", "sizeBytes", "source": "custom" }],
+  "mcpServers": [{ "id", "name", "transport": "stdio|http", "command"?, "args"?,
+                   "env"?, "url"?, "enabled", "localOnly" }],
+  "connectors": {
+    "telegram":  { "enabled", "botToken", "allowedChatId", "sessions" },
+    "localMac":  { "enabled", "allowedPaths", "autoApprove" },
+    "webBrowser": { "enabled", "engine": "auto|headless" }
+  }
+}
+```
+
+## Models
+
+`models.config.ts` holds the curated presets; `modelStatus()` additionally
+scans `MODELS_DIR` recursively for dropped `.gguf` files (`local-<hash>` ids)
+and merges `customModels` (external paths registered via
+`POST /api/models/local/register`, deletable via `DELETE /api/models/local/:id`
+without touching the source file). `resolveModelPath()` lets
+`/api/models/switch` load presets, discovered and registered files uniformly.
+
+## Tests
+
+`packages/server` runs `vitest run`: registry gating/approvals, MCP client
+(stdio + http), docx backup/edit integrity, context compaction < 80% budget,
+mode routing (qa/agent/builder), streaming invariants, SSRF, workspace,
+models, config.

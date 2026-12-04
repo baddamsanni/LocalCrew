@@ -168,11 +168,28 @@ export interface ConnectorState {
     /** Locked because a cloud brain is active / no local model loaded. */
     locked: boolean;
     allowedPaths: string[];
+    /** Skip Approve/Deny cards for mutating local actions. */
+    autoApprove: boolean;
   };
   webBrowser: {
     enabled: boolean;
     engine: "auto" | "headless";
   };
+  mcp: {
+    servers: McpServerState[];
+  };
+}
+
+/** One external MCP server entry as reported by /api/connectors. */
+export interface McpServerState {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  enabled: boolean;
+  localOnly: boolean;
+  connected: boolean;
+  error?: string;
+  toolCount: number;
 }
 
 /** Hosted OpenAI-compatible services selectable in the CREW BRAIN dropdown. */
@@ -230,6 +247,7 @@ export type ServerEvent =
   | { type: "chat:deleted"; sessionId: string }
   | { type: "note:created"; note: NoteMeta }
   | { type: "provider:updated"; providers: ProviderInfo[] }
+  | { type: "approval:resolved"; approvalId: string; approved: boolean }
   | { type: "connector:updated"; connectors: ConnectorState };
 
 /** Run-scoped events streamed by POST /api/chat/stream. */
@@ -241,7 +259,24 @@ export type CrewEvent =
   | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
   | { type: "subagent_chunk"; runId: string; subagent: SubAgent; text: string }
   | { type: "subagent_done"; runId: string; subagent: SubAgent }
+  | {
+      type: "approval_required";
+      runId: string;
+      approval: { id: string; tool: string; summary: string; detail: Record<string, unknown> };
+    }
+  | { type: "preview"; runId: string; preview: PreviewPayload }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
+
+/** Rich artifact payload for the Workbench "Preview & Diff" tab. */
+export interface PreviewPayload {
+  kind: string; // "docx-diff" | "code" | "markdown"
+  path?: string;
+  backupPath?: string;
+  beforeText?: string;
+  afterText?: string;
+  title?: string;
+  content?: string;
+}
 
 /** Live sub-agent card state for the right split-pane. */
 export interface SubagentState {
@@ -266,4 +301,14 @@ export type FeedItem =
       ts: string;
       seq: number;
     }
-  | { kind: "note"; title: string; file: string; ts: string; seq: number };
+  | { kind: "note"; title: string; file: string; ts: string; seq: number }
+  | {
+      kind: "approval";
+      id: string;
+      tool: string;
+      summary: string;
+      detail: Record<string, unknown>;
+      resolved?: "approved" | "denied";
+      ts: string;
+      seq: number;
+    };

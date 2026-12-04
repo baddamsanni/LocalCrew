@@ -1,4 +1,4 @@
-import { Bot, FileCheck, Hammer, Info } from "lucide-react";
+import { Bot, Check, FileCheck, Hammer, Info, ShieldQuestion, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { md } from "../markdown";
 import type { ChatAgent, FeedItem } from "../types";
@@ -40,15 +40,93 @@ function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
   );
 }
 
+/** Human-in-the-loop card for approval-gated tools (edit_word_doc, send_file_to_telegram). */
+function ApprovalCard({
+  item,
+  onRespond,
+}: {
+  item: Extract<FeedItem, { kind: "approval" }>;
+  onRespond?: (id: string, approved: boolean) => void;
+}) {
+  const path = typeof item.detail.path === "string" ? item.detail.path : undefined;
+  const caption = typeof item.detail.caption === "string" ? item.detail.caption : undefined;
+  const reps = Array.isArray(item.detail.replacements)
+    ? (item.detail.replacements as Array<{ find?: string; replace?: string }>)
+    : [];
+  const appends = Array.isArray(item.detail.appendParagraphs) ? item.detail.appendParagraphs.length : 0;
+  return (
+    <div className="flex justify-center">
+      <div
+        className={`w-full max-w-lg rounded-xl border px-4 py-3 ${
+          item.resolved
+            ? item.resolved === "approved"
+              ? "border-emerald-300/60 bg-emerald-50/60 dark:border-emerald-500/30 dark:bg-emerald-500/5"
+              : "border-rose-300/60 bg-rose-50/60 dark:border-rose-500/30 dark:bg-rose-500/5"
+            : "border-amber-300/70 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/5"
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <ShieldQuestion size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+          <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">Approval needed — {item.tool}</p>
+        </div>
+        <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-300">{item.summary}</p>
+        {path && <p className="mt-1 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">{path}</p>}
+        {caption && <p className="mt-0.5 text-[11px] italic text-zinc-500">“{caption}”</p>}
+        {reps.length > 0 && (
+          <div className="mt-1.5 space-y-1">
+            {reps.slice(0, 4).map((r, i) => (
+              <div key={i} className="rounded-md bg-white/70 px-2 py-1 font-mono text-[10.5px] dark:bg-zinc-900/60">
+                <span className="text-rose-500 line-through">{(r.find ?? "").slice(0, 80)}</span>
+                <span className="mx-1 text-zinc-400">→</span>
+                <span className="text-emerald-600 dark:text-emerald-400">{(r.replace ?? "").slice(0, 80)}</span>
+              </div>
+            ))}
+            {reps.length > 4 && <p className="text-[10px] text-zinc-400">+{reps.length - 4} more</p>}
+          </div>
+        )}
+        {appends > 0 && <p className="mt-1 text-[10.5px] text-zinc-500">+ {appends} appended paragraph{appends === 1 ? "" : "s"}</p>}
+        <div className="mt-2.5 flex items-center gap-2">
+          {item.resolved ? (
+            <span
+              className={`text-[11px] font-medium ${
+                item.resolved === "approved" ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500"
+              }`}
+            >
+              {item.resolved === "approved" ? "✓ Approved" : "✗ Denied"}
+            </span>
+          ) : (
+            <>
+              <button
+                onClick={() => onRespond?.(item.id, true)}
+                className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-500"
+              >
+                <Check size={12} /> Approve
+              </button>
+              <button
+                onClick={() => onRespond?.(item.id, false)}
+                className="flex items-center gap-1 rounded-lg border border-zinc-300 px-3 py-1.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                <X size={12} /> Deny
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ChatFeed({
   items,
   empty,
   runStatus,
+  onRespondApproval,
 }: {
   items: FeedItem[];
   empty: React.ReactNode;
   /** Live compact progress pill (builder mode). */
   runStatus?: string | null;
+  onRespondApproval?: (id: string, approved: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Stick to the bottom only while the user hasn't scrolled up to read history.
@@ -84,7 +162,10 @@ export function ChatFeed({
         {ordered.map((item, i) => {
           // Stable key: unique message id when present (index fallback for
           // legacy loaded messages) — prunes/edits can never shift bubbles.
-          const key = (item.kind === "agent" || item.kind === "user" ? item.id : undefined) ?? i;
+          const key = (item.kind === "agent" || item.kind === "user" || item.kind === "approval" ? item.id : undefined) ?? i;
+          if (item.kind === "approval") {
+            return <ApprovalCard key={key} item={item} onRespond={onRespondApproval} />;
+          }
           if (item.kind === "user") {
             return (
               <div key={key} className="flex justify-end">

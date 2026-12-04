@@ -49,6 +49,8 @@ export interface AppConfig {
   workspaceDir?: string;
   /** User-registered external .gguf models (paths anywhere on disk). */
   customModels?: CustomModelEntry[];
+  /** External MCP servers the crew can call as tools. */
+  mcpServers?: McpServerConfig[];
   /** Sidebar connectors. */
   connectors: {
     telegram: {
@@ -66,6 +68,8 @@ export interface AppConfig {
       enabled: boolean;
       /** Sandboxed directories the local agent may touch. */
       allowedPaths: string[];
+      /** Skip Approve/Deny cards for mutating local actions. */
+      autoApprove?: boolean;
     };
     webBrowser: {
       /** Live web reading — works on local AND cloud brains (no file access). */
@@ -74,6 +78,22 @@ export interface AppConfig {
       engine: "auto" | "headless";
     };
   };
+}
+
+export interface McpServerConfig {
+  /** Stable id, e.g. "mcp-a1b2c3d4". */
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  /** stdio: executable + argv. */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** http: streamable-HTTP endpoint URL. */
+  url?: string;
+  enabled: boolean;
+  /** Default ON for stdio: suspend all its tools on a cloud brain. */
+  localOnly?: boolean;
 }
 
 export interface CustomModelEntry {
@@ -142,7 +162,8 @@ export class ConfigStore {
         connectors.localMac.allowedPaths = [...DEFAULT_CONFIG.connectors.localMac.allowedPaths];
       }
       const customModels = Array.isArray(raw.customModels) ? raw.customModels : [];
-      return { ...DEFAULT_CONFIG, ...raw, openrouter, connectors, customModels };
+      const mcpServers = Array.isArray(raw.mcpServers) ? raw.mcpServers : [];
+      return { ...DEFAULT_CONFIG, ...raw, openrouter, connectors, customModels, mcpServers };
     } catch {
       return structuredClone(DEFAULT_CONFIG);
     }

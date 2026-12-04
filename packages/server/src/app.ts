@@ -18,6 +18,8 @@ import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
 import { WebBrowserTools } from "./connectors/webBrowser.js";
+import { McpClient } from "./connectors/mcp.js";
+import { builtinSpecs, ToolRegistry, type ToolSpec } from "./tools/registry.js";
 import { runConnectorTurn } from "./connectors/runner.js";
 import { TelegramBridge } from "./connectors/telegram.js";
 import { runChat, type CrewEvent } from "./orchestrator/orchestrator.js";
@@ -206,23 +208,89 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     engine: () => config.get().connectors.webBrowser.engine,
   });
 
+  // ---- Central tool registry (Local Mac + Web Browser + MCP) -----------------
+  const registry = new ToolRegistry();
+  for (const spec of builtinSpecs({
+    mac: macTools,
+    web: webTools,
+    macEnabled: () => config.get().connectors.localMac.enabled,
+    webEnabled: webBrowserEnabled,
+  })) {
+    registry.register(spec);
+  }
+
+  const pendingApprovals = new Map<string, (ok: boolean) => void>();
+
   /**
-   * Combined tool surface for a chat turn — deterministic routing:
-   * scrape_* → Web Browser (any brain), everything else → Local Mac
-   * (local brain only). Returns undefined when no connector tools are live.
+   * Combined tool surface for a chat turn. All built-in + MCP specs live in
+   * `registry`; per-turn ctx decides what a cloud brain may see, and whether
+   * mutating calls pause on a human approval card.
    */
-  const toolsForTurn = () => {
-    const mac = localMacActive();
-    const web = webBrowserEnabled();
-    if (!mac && !web) return undefined;
-    if (mac && !web) return macTools;
-    if (web && !mac) return webTools;
+  const toolsForTurn = (write?: (evt: CrewEvent) => void, runIdRef?: { id: string }) => {
+    const ctx = {
+      localBrain: localBrainActive(),
+      autoApprove: Boolean(config.get().connectors.localMac.autoApprove),
+      requestApproval: write
+        ? (req: { id: string; tool: string; summary: string; detail: Record<string, unknown> }) =>
+            new Promise<boolean>((resolve) => {
+              pendingApprovals.set(req.id, resolve);
+              write({ type: "approval_required", runId: runIdRef?.id ?? "", approval: req });
+            })
+        : undefined,
+    };
+    if (registry.available(ctx).length === 0) return undefined;
     return {
-      execute: (call: { name: string; args: Record<string, unknown> }) =>
-        (call.name.startsWith("scrape_") ? webTools : macTools).execute(call),
-      describeForPrompt: () => webTools.describeForPrompt() + macTools.describeForPrompt(),
+      execute: (call: { name: string; args: Record<string, unknown> }) => registry.execute(call, ctx),
+      describeForPrompt: () => registry.describeForPrompt(ctx),
       allowedDirs: () => macTools.allowedDirs(),
     };
+  };
+
+  // ---- MCP servers ------------------------------------------------------------
+  const mcpClients = new Map<string, McpClient>();
+  const mcpToolSpec = (s: NonNullable<AppConfig["mcpServers"]>[number], client: McpClient, t: { name: string; description?: string; inputSchema?: Record<string, unknown> }): ToolSpec => ({
+    name: `mcp_${s.id}_${t.name.replace(/\W/g, "_")}`,
+    description: `${s.name}: ${t.description ?? t.name}`,
+    parametersSchema: t.inputSchema ?? { type: "object" },
+    requiresLocalBrain: s.localOnly !== false,
+    requiresApproval: false,
+    enabled: () => Boolean((config.get().mcpServers ?? []).find((x) => x.id === s.id)?.enabled),
+    describeCall: () => `MCP ${s.name}.${t.name}`,
+    run: (call) => client.callTool(t.name, call.args),
+  });
+
+  const syncMcpServers = () => {
+    const servers = config.get().mcpServers ?? [];
+    // Drop removed/disabled servers.
+    for (const [id, client] of [...mcpClients]) {
+      const live = servers.find((s) => s.id === id && s.enabled);
+      if (!live) {
+        registry.unregisterByPrefix(`mcp_${id}_`);
+        void client.dispose();
+        mcpClients.delete(id);
+      }
+    }
+    // Connect + discover tools for enabled servers.
+    for (const s of servers) {
+      if (!s.enabled) continue;
+      let client = mcpClients.get(s.id);
+      if (!client) {
+        client = new McpClient(s);
+        mcpClients.set(s.id, client);
+      }
+      const cl = client;
+      void cl
+        .listTools()
+        .then((tools) => {
+          registry.unregisterByPrefix(`mcp_${s.id}_`);
+          for (const t of tools) registry.register(mcpToolSpec(s, cl, t));
+          emitConnectors();
+        })
+        .catch((e) => {
+          console.error(`[mcp:${s.name}] ${e instanceof Error ? e.message : e}`);
+          emitConnectors();
+        });
+    }
   };
 
   const connectorState = (): ConnectorStatePayload => {
@@ -242,10 +310,26 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         active: localMacActive(),
         locked: providers.activeId() !== "local" || !localBrainActive(),
         allowedPaths: m.allowedPaths,
+        autoApprove: Boolean(m.autoApprove),
       },
       webBrowser: {
         enabled: config.get().connectors.webBrowser.enabled,
         engine: config.get().connectors.webBrowser.engine,
+      },
+      mcp: {
+        servers: (config.get().mcpServers ?? []).map((s) => {
+          const c = mcpClients.get(s.id);
+          return {
+            id: s.id,
+            name: s.name,
+            transport: s.transport,
+            enabled: s.enabled,
+            localOnly: s.localOnly !== false,
+            connected: c?.status.connected ?? false,
+            error: c?.status.error,
+            toolCount: registry.countByPrefix(`mcp_${s.id}_`),
+          };
+        }),
       },
     };
   };
@@ -318,6 +402,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     onState: emitConnectors,
     log: (m) => console.error(`[telegram] ${m}`),
   });
+
+  // Connect any persisted, enabled MCP servers from a previous run.
+  syncMcpServers();
 
 
   // ---- SSE (global bus) ------------------------------------------------------
@@ -722,7 +809,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { ok: true };
   });
 
-  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[] } }>(
+  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean } }>(
     "/api/connectors/localmac",
     async (req, reply) => {
       const b = req.body ?? {};
@@ -746,6 +833,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
           localMac: {
             enabled: b.enabled ?? m.enabled,
             allowedPaths: allowedPaths.length ? allowedPaths : m.allowedPaths,
+            autoApprove: typeof b.autoApprove === "boolean" ? b.autoApprove : m.autoApprove,
           },
         },
       });
@@ -766,6 +854,123 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     });
     emitConnectors();
     return { ok: true };
+  });
+
+  // ---- MCP servers ------------------------------------------------------------------
+  app.post<{
+    Body: {
+      id?: string;
+      name?: string;
+      transport?: string;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string;
+      enabled?: boolean;
+      localOnly?: boolean;
+    };
+  }>("/api/connectors/mcp", async (req, reply) => {
+    const b = req.body ?? {};
+    const servers = [...(config.get().mcpServers ?? [])];
+    const transport: "stdio" | "http" = b.transport === "http" ? "http" : "stdio";
+
+    if (b.id) {
+      // Update an existing server.
+      const i = servers.findIndex((s) => s.id === b.id);
+      if (i === -1) return reply.code(404).send({ error: "MCP server not found" });
+      servers[i] = {
+        ...servers[i],
+        ...(b.name !== undefined ? { name: String(b.name) } : {}),
+        ...(b.command !== undefined ? { command: String(b.command) } : {}),
+        ...(b.args !== undefined ? { args: b.args.map(String) } : {}),
+        ...(b.env !== undefined ? { env: b.env } : {}),
+        ...(b.url !== undefined ? { url: String(b.url) } : {}),
+        ...(b.enabled !== undefined ? { enabled: Boolean(b.enabled) } : {}),
+        ...(b.localOnly !== undefined ? { localOnly: Boolean(b.localOnly) } : {}),
+      };
+      config.update({ mcpServers: servers });
+      syncMcpServers();
+      emitConnectors();
+      return { ok: true, server: servers[i] };
+    }
+
+    // Add a new server.
+    const name = String(b.name ?? "").trim();
+    if (!name) return reply.code(400).send({ error: "name is required" });
+    if (transport === "stdio" && !b.command?.trim()) return reply.code(400).send({ error: "command is required for stdio servers" });
+    if (transport === "http" && !b.url?.trim()) return reply.code(400).send({ error: "url is required for http servers" });
+    const server = {
+      id: `mcp-${crypto.randomUUID().slice(0, 8)}`,
+      name,
+      transport,
+      command: b.command?.trim(),
+      args: Array.isArray(b.args) ? b.args.map(String) : undefined,
+      env: b.env && typeof b.env === "object" ? b.env : undefined,
+      url: b.url?.trim(),
+      enabled: b.enabled !== false,
+      localOnly: b.localOnly ?? transport === "stdio",
+    };
+    servers.push(server);
+    config.update({ mcpServers: servers });
+    syncMcpServers();
+    emitConnectors();
+    return { ok: true, server };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/connectors/mcp/:id", async (req, reply) => {
+    const servers = config.get().mcpServers ?? [];
+    const next = servers.filter((s) => s.id !== req.params.id);
+    if (next.length === servers.length) return reply.code(404).send({ error: "MCP server not found" });
+    config.update({ mcpServers: next });
+    syncMcpServers();
+    emitConnectors();
+    return { ok: true };
+  });
+
+  // ---- Human-in-the-loop tool approvals ----------------------------------------------
+  app.post<{ Params: { id: string }; Body: { approved?: boolean } }>("/api/approvals/:id", async (req, reply) => {
+    const resolve = pendingApprovals.get(req.params.id);
+    if (!resolve) return reply.code(404).send({ error: "approval not found or already resolved" });
+    pendingApprovals.delete(req.params.id);
+    const approved = req.body?.approved !== false;
+    emitEvent({ type: "approval:resolved", approvalId: req.params.id, approved });
+    resolve(approved);
+    return { ok: true };
+  });
+
+  // ---- Preview & Diff helpers ----------------------------------------------------------
+  app.post<{ Body: { path?: string } }>("/api/system/open", async (req, reply) => {
+    const target = req.body?.path ? expandHome(String(req.body.path)) : "";
+    if (!target || !fs.existsSync(target)) return reply.code(404).send({ error: "file not found" });
+    openPath(target);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { path?: string; backup?: string } }>("/api/docx/restore", async (req, reply) => {
+    const target = req.body?.path ? path.resolve(expandHome(String(req.body.path))) : "";
+    if (!target) return reply.code(400).send({ error: "path is required" });
+    const backupsDir = path.join(workspace.dir, "backups");
+    let backup = req.body?.backup ? expandHome(String(req.body.backup)) : "";
+    if (!backup) {
+      // Newest backup for this basename: <iso-timestamp>-<basename>
+      const match = fs.existsSync(backupsDir)
+        ? fs
+            .readdirSync(backupsDir)
+            .filter((f) => f.endsWith(`-${path.basename(target)}`))
+            .sort()
+            .pop()
+        : undefined;
+      if (!match) return reply.code(404).send({ error: "no backup found for this file" });
+      backup = path.join(backupsDir, match);
+    }
+    // Refuse to reach outside workspace/backups for the source file.
+    const resolvedBackup = path.resolve(backup);
+    if (!resolvedBackup.startsWith(backupsDir + path.sep)) {
+      return reply.code(403).send({ error: "backup must live inside workspace/backups" });
+    }
+    if (!fs.existsSync(resolvedBackup)) return reply.code(404).send({ error: "backup file not found" });
+    fs.copyFileSync(resolvedBackup, target);
+    return { ok: true, restoredFrom: resolvedBackup };
   });
 
   // ---- Tasks / agents ---------------------------------------------------------------
@@ -852,7 +1057,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     // Buffer the crew's run:done so we can attach noteFile before sending one
     // consolidated completion event.
     let pendingDone: CrewEvent | undefined;
+    const runIdRef = { id: "" };
     const write = (evt: CrewEvent) => {
+      if (evt.runId) runIdRef.id = evt.runId;
       if (evt.type === "run:done") pendingDone = evt;
       else reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
     };
@@ -872,7 +1079,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         mode,
         history: ctx.messages,
         contextNote: ctx.contextNote,
-        tools: toolsForTurn(),
+        tools: toolsForTurn(write, runIdRef),
         web: webBrowserEnabled() ? { scrape: (url) => webTools.scrapeWebpage({ url }) } : undefined,
         provider,
         emit: write,

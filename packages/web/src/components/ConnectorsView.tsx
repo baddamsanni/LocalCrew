@@ -1,4 +1,4 @@
-import { FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Send, Unplug } from "lucide-react";
+import { FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Plus, Send, Trash2, Unplug, Workflow } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ConnectorState } from "../types";
@@ -48,6 +48,13 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
   const [state, setState] = useState<ConnectorState | null>(null);
   const [token, setToken] = useState("");
   const [pathsText, setPathsText] = useState("");
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
+  const [mcpCommand, setMcpCommand] = useState("");
+  const [mcpArgs, setMcpArgs] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpLocalOnly, setMcpLocalOnly] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +89,26 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
   const tg = state.telegram;
   const mac = state.localMac;
   const web = state.webBrowser;
+  const mcp = state.mcp?.servers ?? [];
+
+  const addMcpServer = () =>
+    act(() =>
+      api.upsertMcpServer({
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        ...(mcpTransport === "stdio"
+          ? { command: mcpCommand.trim(), args: mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [] }
+          : { url: mcpUrl.trim() }),
+        enabled: true,
+        localOnly: mcpLocalOnly,
+      }),
+    ).then(() => {
+      setMcpOpen(false);
+      setMcpName("");
+      setMcpCommand("");
+      setMcpArgs("");
+      setMcpUrl("");
+    });
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -190,6 +217,21 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
           >
             Save folders
           </button>
+          <label className="mt-3 flex items-center justify-between rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+            <span className="text-sm">
+              Auto-approve local edits
+              <span className="block text-[10.5px] font-normal text-zinc-400">
+                Skip Approve/Deny cards for .docx edits &amp; Telegram sends
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={mac.autoApprove}
+              disabled={busy}
+              onChange={(e) => void act(() => api.setLocalMac({ autoApprove: e.target.checked }))}
+              className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
+            />
+          </label>
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
             The agent can only touch these directories — nothing else on this Mac. Tools are suspended
             automatically while a cloud brain is active.
@@ -226,6 +268,138 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
             Unlike Local Mac (locked to local models for file privacy), Web Browser works with both local
             GGUF models and Cloud APIs. Pages are reduced to clean markdown under a strict token cap, and
             private/local addresses are always blocked.
+          </p>
+        </Card>
+
+        <Card
+          icon={<Workflow size={17} />}
+          title="MCP Servers"
+          sub="Plug in any stdio or HTTP Model Context Protocol server — tools join the shared registry"
+          badge={mcp.length ? <Badge tone={mcp.some((s) => s.connected) ? "green" : "zinc"}>{mcp.length} server{mcp.length === 1 ? "" : "s"}</Badge> : <Badge tone="zinc">Off</Badge>}
+        >
+          {mcp.length > 0 && (
+            <div className="mb-3 space-y-2">
+              {mcp.map((s) => (
+                <div key={s.id} className="rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">
+                        {s.name}
+                        <span className="ml-2 font-mono text-[10px] text-zinc-400">{s.transport}</span>
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        {s.enabled
+                          ? s.connected
+                            ? `${s.toolCount} tool${s.toolCount === 1 ? "" : "s"} registered`
+                            : s.error
+                              ? `error: ${s.error}`
+                              : "connecting…"
+                          : "disabled"}
+                      </p>
+                    </div>
+                    <button
+                      disabled={busy}
+                      onClick={() => void act(() => api.deleteMcpServer(s.id))}
+                      title="Remove MCP server"
+                      className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-rose-500 dark:hover:bg-zinc-800"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                  <div className="mt-2 flex items-center gap-3 text-[11px]">
+                    <label className="flex items-center gap-1.5 text-zinc-500">
+                      <input
+                        type="checkbox"
+                        checked={s.enabled}
+                        disabled={busy}
+                        onChange={(e) => void act(() => api.upsertMcpServer({ id: s.id, enabled: e.target.checked }))}
+                        className="h-3 w-3 accent-indigo-600"
+                      />
+                      Enabled
+                    </label>
+                    <label className="flex items-center gap-1.5 text-zinc-500" title="Suspend all of this server's tools while a cloud brain is active">
+                      <input
+                        type="checkbox"
+                        checked={s.localOnly}
+                        disabled={busy}
+                        onChange={(e) => void act(() => api.upsertMcpServer({ id: s.id, localOnly: e.target.checked }))}
+                        className="h-3 w-3 accent-indigo-600"
+                      />
+                      Local-Only Privacy Lock
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {!mcpOpen ? (
+            <button
+              disabled={busy}
+              onClick={() => setMcpOpen(true)}
+              className={`${btnCls} border border-zinc-300 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800`}
+            >
+              <Plus size={14} /> Add MCP Server
+            </button>
+          ) : (
+            <div className="space-y-2.5 rounded-xl border border-zinc-200 p-3 dark:border-zinc-700">
+              <input value={mcpName} onChange={(e) => setMcpName(e.target.value)} placeholder="Name (e.g. Filesystem)" className={inputCls} />
+              <select
+                value={mcpTransport}
+                onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}
+                className={inputCls}
+              >
+                <option value="stdio">stdio (local process)</option>
+                <option value="http">HTTP / SSE endpoint</option>
+              </select>
+              {mcpTransport === "stdio" ? (
+                <>
+                  <input
+                    value={mcpCommand}
+                    onChange={(e) => setMcpCommand(e.target.value)}
+                    placeholder="Command (e.g. npx)"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                  <input
+                    value={mcpArgs}
+                    onChange={(e) => setMcpArgs(e.target.value)}
+                    placeholder="Args (e.g. -y @modelcontextprotocol/server-filesystem ~/Documents)"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
+                </>
+              ) : (
+                <input
+                  value={mcpUrl}
+                  onChange={(e) => setMcpUrl(e.target.value)}
+                  placeholder="https://server.example.com/mcp"
+                  className={`${inputCls} font-mono text-xs`}
+                />
+              )}
+              <label className="flex items-center gap-2 text-xs text-zinc-500" title="Suspend all of this server's tools while a cloud brain is active">
+                <input
+                  type="checkbox"
+                  checked={mcpLocalOnly}
+                  onChange={(e) => setMcpLocalOnly(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-indigo-600"
+                />
+                Local-Only Privacy Lock {mcpTransport === "stdio" ? "(recommended for local servers)" : ""}
+              </label>
+              <div className="flex gap-2">
+                <button
+                  disabled={busy || !mcpName.trim() || (mcpTransport === "stdio" ? !mcpCommand.trim() : !mcpUrl.trim())}
+                  onClick={() => void addMcpServer()}
+                  className={`${btnCls} bg-indigo-600 text-white hover:bg-indigo-500`}
+                >
+                  <Plus size={14} /> Add server
+                </button>
+                <button onClick={() => setMcpOpen(false)} className={`${btnCls} text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800`}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
+            Discovered tools appear as <code className="font-mono">mcp_*</code> in every mode. Servers marked
+            Local-Only suspend automatically on a cloud brain — like Local Mac.
           </p>
         </Card>
 
