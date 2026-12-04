@@ -602,6 +602,23 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     if (t.enabled && t.botToken) void telegram.start();
   }
 
+  // Auto-load the persisted local model so a restart doesn't leave the brain
+  // in "selected but not loaded" limbo.
+  {
+    const active = db.getActiveModel();
+    if (providers.activeId() === "local" && active && fs.existsSync(active.path)) {
+      emitEvent({ type: "engine:status", status: "loading", modelId: active.id });
+      engine
+        .load(active.path)
+        .then(() => {
+          emitEvent({ type: "engine:status", status: "ready", modelId: active.id });
+          emitProviders();
+          emitConnectors();
+        })
+        .catch((e) => console.error(`[engine] auto-load failed: ${e instanceof Error ? e.message : e}`));
+    }
+  }
+
   return { app, db, engine, downloader, providers, workspace, config, telegram, macTools };
 }
 

@@ -73,9 +73,13 @@ export function CrewBrain(props: Props) {
         className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm shadow-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
         title="Choose which brain the crew uses"
       >
-        <Brain size={15} className="text-indigo-500" />
-        <span className="max-w-56 truncate">{busy ? "Loading model…" : active ? active.modelName : "CREW BRAIN"}</span>
-        <span className={`h-2 w-2 rounded-full ${active?.ready ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"}`} />
+        <Brain size={15} className={active?.ready ? "text-indigo-500" : "text-zinc-400"} />
+        <span className="max-w-56 truncate">
+          {busy ? "Loading model…" : active ? (active.ready ? active.modelName : `${active.modelName} · not loaded`) : "CREW BRAIN"}
+        </span>
+        <span
+          className={`h-2 w-2 rounded-full ${active?.ready ? "bg-emerald-500" : busy ? "bg-amber-400 animate-pulse" : "bg-zinc-300 dark:bg-zinc-600"}`}
+        />
         <ChevronDown size={14} className="text-zinc-400" />
       </button>
 
