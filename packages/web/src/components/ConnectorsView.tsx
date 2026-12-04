@@ -1,4 +1,4 @@
-import { FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Plus, Send, Trash2, Unplug, Workflow } from "lucide-react";
+import { Copy, FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Plus, Send, Smartphone, Trash2, Unplug, Workflow } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ConnectorState } from "../types";
@@ -58,6 +58,9 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
   const [mcpLocalOnly, setMcpLocalOnly] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mbPublicUrl, setMbPublicUrl] = useState("");
+  const [mbTunnelToken, setMbTunnelToken] = useState("");
+  const [copied, setCopied] = useState(false);
 
   const refresh = () => void api.connectors().then(setState).catch(() => undefined);
   useEffect(refresh, [refreshKey]);
@@ -89,8 +92,31 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
 
   const tg = state.telegram;
   const mac = state.localMac;
+  const mb = state.mobileBridge;
   const web = state.webBrowser;
   const mcp = state.mcp?.servers ?? [];
+
+  const copyMcpConfig = async () => {
+    const cfg = JSON.stringify(
+      {
+        mcpServers: {
+          localcrew: {
+            url: mb.mcpUrl,
+            headers: { Authorization: `Bearer ${mb.apiToken}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+    try {
+      await navigator.clipboard.writeText(cfg);
+    } catch {
+      /* clipboard denied — user can copy the fields manually */
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
 
   const addMcpServer = () =>
     act(() =>
@@ -233,6 +259,21 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
               className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
             />
           </label>
+          <label className="mt-3 flex items-center justify-between rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+            <span className="text-sm">
+              Allow remote handoff to local Devin
+              <span className="block text-[10.5px] font-normal text-zinc-400">
+                Let the agent attach files + prompts into the running Devin window
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              checked={mac.devinHandoff}
+              disabled={busy}
+              onChange={(e) => void act(() => api.setLocalMac({ devinHandoff: e.target.checked }))}
+              className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
+            />
+          </label>
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
             The agent can only touch these directories — nothing else on this Mac. Tools are suspended
             automatically while a cloud brain is active.
@@ -299,6 +340,116 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
             Unlike Local Mac (locked to local models for file privacy), Web Browser works with both local
             GGUF models and Cloud APIs. Pages are reduced to clean markdown under a strict token cap, and
             private/local addresses are always blocked.
+          </p>
+        </Card>
+
+        <Card
+          icon={<Smartphone size={17} />}
+          title="Mobile MCP Bridge"
+          sub="Let your phone's AI client (Gemini, MCP apps) reach this Mac — files, notes and Devin handoff"
+          badge={
+            mb.enabled && mb.locked ? (
+              <Badge tone="amber">Locked — cloud brain</Badge>
+            ) : mb.enabled ? (
+              <Badge tone="green">Online while laptop is awake</Badge>
+            ) : (
+              <Badge tone="zinc">Off</Badge>
+            )
+          }
+        >
+          <label className="flex items-center justify-between rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+            <span className="text-sm">Enable Remote MCP</span>
+            <input
+              type="checkbox"
+              checked={mb.enabled}
+              disabled={busy}
+              onChange={(e) => void act(() => api.setMobileBridge({ enabled: e.target.checked }))}
+              className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
+            />
+          </label>
+          {mb.enabled && (
+            <div className="mt-3 space-y-2.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">MCP server URL</p>
+              <input readOnly value={mb.mcpUrl} className={`${inputCls} font-mono text-xs`} onFocus={(e) => e.target.select()} />
+              <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">Bearer token</p>
+              <input readOnly value={mb.apiToken} className={`${inputCls} font-mono text-xs`} onFocus={(e) => e.target.select()} />
+              <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">Signed link TTL</p>
+              <select
+                value={mb.linkTtlSec}
+                disabled={busy}
+                onChange={(e) => void act(() => api.setMobileBridge({ linkTtlSec: Number(e.target.value) }))}
+                className={`${inputCls} disabled:opacity-50`}
+              >
+                <option value={300}>5 minutes</option>
+                <option value={900}>15 minutes</option>
+                <option value={3600}>1 hour</option>
+                <option value={86400}>24 hours</option>
+              </select>
+              <button
+                disabled={busy}
+                onClick={() => void copyMcpConfig()}
+                className={`${btnCls} w-full bg-indigo-600 text-white hover:bg-indigo-500`}
+              >
+                <Copy size={14} /> {copied ? "Copied!" : "Copy MCP JSON Config"}
+              </button>
+
+              <p className="pt-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Public tunnel</p>
+              <p className="text-xs text-zinc-500">
+                {mb.publicUrl
+                  ? `Live: ${mb.publicUrl} (${mb.tunnelMode === "custom" ? "your URL" : "cloudflared quick tunnel"})`
+                  : mb.tunnelError
+                    ? mb.tunnelError
+                    : "Not reachable outside this Mac yet — pick one below."}
+              </p>
+              <label className="flex items-center justify-between rounded-xl border border-zinc-200 px-3.5 py-2.5 text-sm dark:border-zinc-700">
+                cloudflared quick tunnel
+                <input
+                  type="checkbox"
+                  checked={mb.tunnelRunning && mb.tunnelMode === "cloudflared"}
+                  disabled={busy}
+                  onChange={(e) => void act(() => api.setMobileBridge({ useTunnel: e.target.checked }))}
+                  className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
+                />
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={mbTunnelToken}
+                  onChange={(e) => setMbTunnelToken(e.target.value)}
+                  placeholder="Cloudflare Tunnel Token (named tunnel)"
+                  className={`${inputCls} flex-1 font-mono text-xs`}
+                />
+                <button
+                  disabled={busy || !mbTunnelToken.trim()}
+                  onClick={() => void act(() => api.setMobileBridge({ tunnelToken: mbTunnelToken.trim() })).then(() => setMbTunnelToken(""))}
+                  className={`${btnCls} border border-zinc-300 px-2.5 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800`}
+                >
+                  Save
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={mbPublicUrl}
+                  onChange={(e) => setMbPublicUrl(e.target.value)}
+                  placeholder="https://… (Tailscale Funnel / your tunnel URL)"
+                  className={`${inputCls} flex-1 font-mono text-xs`}
+                />
+                <button
+                  disabled={busy || !mbPublicUrl.trim()}
+                  onClick={() => void act(() => api.setMobileBridge({ publicUrl: mbPublicUrl.trim() })).then(() => setMbPublicUrl(""))}
+                  className={`${btnCls} border border-zinc-300 px-2.5 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800`}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
+            Exposes <code className="font-mono">ask_local_crew</code>,{" "}
+            <code className="font-mono">get_desktop_file</code>,{" "}
+            <code className="font-mono">list_workspace_notes</code> and{" "}
+            <code className="font-mono">send_to_local_devin</code> over <code className="font-mono">POST /mcp</code>.
+            File/Devin tools suspend automatically on a cloud brain.
           </p>
         </Card>
 

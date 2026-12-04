@@ -19,6 +19,9 @@ import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
 import { AttachmentStore, MAX_UPLOAD_BYTES, type FileCard } from "./attachments.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
+import { sendToLocalDevin } from "./connectors/devinBridge.js";
+import { SignedLinkStore } from "./links.js";
+import { registerMobileBridgeRoutes, TunnelManager, type MobileBridgeDeps } from "./mcpServer.js";
 import { WebBrowserTools } from "./connectors/webBrowser.js";
 import { McpClient } from "./connectors/mcp.js";
 import { builtinSpecs, ToolRegistry, type ToolSpec } from "./tools/registry.js";
@@ -77,7 +80,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { totalRamGb: h.totalRamGb, isAppleSilicon: h.isAppleSilicon };
   };
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, maxParamLength: 512 }); // signed /dl tokens embed the file path
   await app.register(fastifyMultipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 4 } });
   const modelsDirPath = (fileName: string) => path.join(modelsDir, fileName);
 
@@ -227,6 +230,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     macEnabled: () => config.get().connectors.localMac.enabled,
     webEnabled: webBrowserEnabled,
     attachments,
+    devinHandoff: () => config.get().connectors.localMac.devinHandoff !== false,
+    sendToDevin: (a) => sendToLocalDevin({ ...a, isAllowed: (p) => macTools.isAllowed(p) }),
   })) {
     registry.register(spec);
   }
@@ -258,6 +263,43 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       allowedDirs: () => macTools.allowedDirs(),
     };
   };
+
+  // ---- Remote Mobile MCP Bridge + signed file links + tunnel ----------------
+  const port = Number(process.env.LOCALCREW_PORT ?? 4123);
+  const links = new SignedLinkStore(
+    config.get().connectors.mobileBridge.linkSecret,
+    (p) => macTools.isAllowed(p),
+  );
+  const mobileDeps: MobileBridgeDeps = {
+    config,
+    workspace,
+    macTools,
+    links,
+    provider: () => providers.active(),
+    localBrain: localBrainActive,
+    localBase: () => `http://localhost:${port}`,
+    publicBase: () => {
+      const b = config.get().connectors.mobileBridge;
+      return b.publicUrl?.replace(/\/+$/, "") || tunnel.status.url;
+    },
+    sendDocument: async (filePath, caption) => {
+      const chatId = config.get().connectors.telegram.allowedChatId;
+      if (chatId === undefined) throw new Error("No Telegram chat is paired yet");
+      await telegram.sendDocument(chatId, filePath, caption);
+    },
+    executeTool: (call) =>
+      registry.execute(call, {
+        localBrain: localBrainActive(),
+        autoApprove: Boolean(config.get().connectors.localMac.autoApprove),
+        // No human approver on the mobile path — gated tools fail closed.
+      }),
+    describeTools: () =>
+      registry.describeForPrompt({ localBrain: localBrainActive() }),
+    log: (m) => console.error(m),
+  };
+  const tunnel = new TunnelManager(mobileDeps, port);
+  registerMobileBridgeRoutes(app, mobileDeps);
+  if (config.get().connectors.mobileBridge.enabled) tunnel.start();
 
   // ---- MCP servers ------------------------------------------------------------
   const mcpClients = new Map<string, McpClient>();
@@ -324,6 +366,18 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         locked: providers.activeId() !== "local" || !localBrainActive(),
         allowedPaths: m.allowedPaths,
         autoApprove: Boolean(m.autoApprove),
+        devinHandoff: m.devinHandoff !== false,
+      },
+      mobileBridge: {
+        enabled: config.get().connectors.mobileBridge.enabled,
+        locked: providers.activeId() !== "local" || !localBrainActive(),
+        apiToken: config.get().connectors.mobileBridge.apiToken,
+        mcpUrl: `${mobileDeps.publicBase() ?? mobileDeps.localBase()}/mcp`,
+        publicUrl: tunnel.status.url ?? config.get().connectors.mobileBridge.publicUrl?.replace(/\/+$/, ""),
+        tunnelRunning: tunnel.status.running,
+        tunnelError: tunnel.status.error,
+        tunnelMode: tunnel.status.mode,
+        linkTtlSec: config.get().connectors.mobileBridge.linkTtlSec,
       },
       webBrowser: {
         enabled: config.get().connectors.webBrowser.enabled,
@@ -823,7 +877,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { ok: true };
   });
 
-  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean } }>(
+  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean } }>(
     "/api/connectors/localmac",
     async (req, reply) => {
       const b = req.body ?? {};
@@ -848,6 +902,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
             enabled: b.enabled ?? m.enabled,
             allowedPaths: allowedPaths.length ? allowedPaths : m.allowedPaths,
             autoApprove: typeof b.autoApprove === "boolean" ? b.autoApprove : m.autoApprove,
+            devinHandoff: typeof b.devinHandoff === "boolean" ? b.devinHandoff : m.devinHandoff !== false,
           },
         },
       });
@@ -855,6 +910,37 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       return { ok: true };
     },
   );
+
+  app.post<{
+    Body: {
+      enabled?: boolean;
+      publicUrl?: string | null;
+      useTunnel?: boolean;
+      tunnelToken?: string | null;
+      linkTtlSec?: number;
+      regenerateToken?: boolean;
+    };
+  }>("/api/connectors/mobilebridge", async (req) => {
+    const b = req.body ?? {};
+    const mb = config.get().connectors.mobileBridge;
+    const next = {
+      ...mb,
+      enabled: b.enabled ?? mb.enabled,
+      linkTtlSec:
+        typeof b.linkTtlSec === "number" && b.linkTtlSec >= 30 && b.linkTtlSec <= 86_400
+          ? Math.floor(b.linkTtlSec)
+          : mb.linkTtlSec,
+      useTunnel: typeof b.useTunnel === "boolean" ? b.useTunnel : mb.useTunnel,
+      ...(b.publicUrl !== undefined ? { publicUrl: b.publicUrl?.trim() || undefined } : {}),
+      ...(b.tunnelToken !== undefined ? { tunnelToken: b.tunnelToken?.trim() || undefined } : {}),
+      ...(b.regenerateToken ? { apiToken: `lc_mcp_${crypto.randomBytes(24).toString("base64url")}` } : {}),
+    };
+    config.update({ connectors: { ...config.get().connectors, mobileBridge: next } });
+    if (next.enabled) tunnel.start();
+    else tunnel.stop();
+    emitConnectors();
+    return { ok: true };
+  });
 
   app.post<{ Body: { enabled?: boolean; engine?: string; searchApiKey?: string | null } }>(
     "/api/connectors/webbrowser",

@@ -99,6 +99,34 @@ mutating and returns a `preview{kind:"docx-diff", beforeText, afterText,
 backupPath}` for the Workbench; `POST /api/docx/restore` copies a backup back.
 `POST /api/system/open` shells out to the OS file handler.
 
+## Remote Mobile MCP Bridge (`mcpServer.ts` + `links.ts` + `connectors/devinBridge.ts`)
+
+- `POST /mcp` — Streamable-HTTP MCP server (JSON-RPC: `initialize`,
+  `tools/list`, `tools/call`, `ping`), Bearer-authed with
+  `connectors.mobileBridge.apiToken` (`lc_mcp_<rand>`, auto-minted +
+  persisted in config.json). `GET /mcp/sse` serves the legacy SSE transport
+  (`endpoint` event → `/mcp?token=…` for header-less clients).
+- Tools: `ask_local_crew` (qa/agent turns via `runConnectorTurn`; builder
+  runs the full pipeline and converts `file_ready` cards into signed
+  links), `get_desktop_file` (Local-Mac search → local-model summary →
+  signed link, optional Telegram mirror), `list_workspace_notes`,
+  `send_to_local_devin`.
+- `GET /dl/:token/:filename` — stateless HMAC-SHA256 tokens
+  (`base64url{path,expiry}.sig`, TTL from `linkTtlSec`, default 15 min):
+  sig-checked, expiry-checked, filename-matched, and re-checked against the
+  Local Mac allowlist at serve time. Inline for pdf/img/txt/md, attachment
+  otherwise.
+- `send_to_local_devin` (also a registry spec, `requiresLocalBrain`, gated
+  by `localMac.devinHandoff`) drives Devin via osascript: POSIX-file
+  clipboard → activate Devin app or a "Devin"-titled Chrome/Arc/Safari tab →
+  ⌘V → prompt → Return; surfaces the Accessibility-permission fix.
+- `TunnelManager` gives the phone a public URL: `publicUrl` (Tailscale
+  Funnel / named tunnel) > `tunnelToken` (`cloudflared tunnel run`) >
+  `useTunnel` (trycloudflare quick tunnel, URL scraped from stderr).
+- Privacy lock: `get_desktop_file` + `send_to_local_devin` return
+  `isError` while a cloud brain is active; `/mcp` + `/dl` 404 while the
+  bridge toggle is off.
+
 ## Attachments (`attachments.ts`)
 
 - `POST /api/chat/upload` (multipart, `.pdf/.docx/.txt/.md`, 25 MB cap) saves

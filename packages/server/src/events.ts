@@ -34,6 +34,23 @@ export interface ConnectorStatePayload {
     allowedPaths: string[];
     /** Skip Approve/Deny cards for mutating local actions. */
     autoApprove: boolean;
+    /** "Allow remote handoff to local Devin" — gates send_to_local_devin. */
+    devinHandoff: boolean;
+  };
+  mobileBridge: {
+    enabled: boolean;
+    /** Locked because a cloud brain is active — file/devin tools suspended. */
+    locked: boolean;
+    /** Bearer token for the local UI's "Copy MCP JSON Config" (never sent elsewhere). */
+    apiToken: string;
+    /** Base URL MCP clients should use — tunnel when up, else localhost. */
+    mcpUrl: string;
+    /** Public tunnel URL once cloudflared reports it. */
+    publicUrl?: string;
+    tunnelRunning: boolean;
+    tunnelError?: string;
+    tunnelMode: "cloudflared" | "custom" | "none";
+    linkTtlSec: number;
   };
   webBrowser: {
     enabled: boolean;

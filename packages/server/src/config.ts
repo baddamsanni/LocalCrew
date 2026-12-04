@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -70,6 +71,25 @@ export interface AppConfig {
       allowedPaths: string[];
       /** Skip Approve/Deny cards for mutating local actions. */
       autoApprove?: boolean;
+      /** "Allow remote handoff to local Devin" — gates send_to_local_devin. */
+      devinHandoff?: boolean;
+    };
+    /** Remote Mobile MCP Bridge — inbound MCP endpoint + signed file links. */
+    mobileBridge: {
+      /** POST /mcp + GET /dl/* are only reachable while true. */
+      enabled: boolean;
+      /** Bearer token for MCP clients (lc_mcp_<rand>). Auto-generated. */
+      apiToken: string;
+      /** HMAC secret signing /dl/ links. Auto-generated. */
+      linkSecret: string;
+      /** Signed link TTL in seconds (default 900 = 15 min). */
+      linkTtlSec: number;
+      /** User-supplied public base URL (Tailscale Funnel / named tunnel). */
+      publicUrl?: string;
+      /** Spawn `cloudflared tunnel --url` for a trycloudflare quick tunnel. */
+      useTunnel?: boolean;
+      /** Cloudflare Tunnel Token for `cloudflared tunnel run --token`. */
+      tunnelToken?: string;
     };
     webBrowser: {
       /** Live web reading — works on local AND cloud brains (no file access). */
@@ -130,6 +150,12 @@ export const DEFAULT_CONFIG: AppConfig = {
         path.join(HOME_DIR, "workspace"),
       ],
     },
+    mobileBridge: {
+      enabled: false,
+      apiToken: "",
+      linkSecret: "",
+      linkTtlSec: 900,
+    },
     webBrowser: { enabled: false, engine: "auto" },
   },
 };
@@ -142,6 +168,21 @@ export class ConfigStore {
   constructor(dir: string = HOME_DIR) {
     this.path = path.join(dir, "config.json");
     this.config = this.load();
+    // Persist auto-minted mobileBridge secrets once so the user's mobile
+    // MCP config doesn't break on every restart.
+    let saved: AppConfig | undefined;
+    try {
+      saved = JSON.parse(fs.readFileSync(this.path, "utf8")) as AppConfig;
+    } catch {
+      saved = undefined;
+    }
+    if (!saved?.connectors?.mobileBridge?.apiToken) {
+      try {
+        this.update({});
+      } catch {
+        /* read-only fs — secrets stay ephemeral */
+      }
+    }
   }
 
   private load(): AppConfig {
@@ -155,11 +196,20 @@ export class ConfigStore {
       const connectors = {
         telegram: { ...DEFAULT_CONFIG.connectors.telegram, ...raw.connectors?.telegram },
         localMac: { ...DEFAULT_CONFIG.connectors.localMac, ...raw.connectors?.localMac },
+        mobileBridge: { ...DEFAULT_CONFIG.connectors.mobileBridge, ...raw.connectors?.mobileBridge },
         webBrowser: { ...DEFAULT_CONFIG.connectors.webBrowser, ...raw.connectors?.webBrowser },
       };
       if (connectors.webBrowser.engine !== "auto" && connectors.webBrowser.engine !== "headless") {
         connectors.webBrowser.engine = "auto";
       }
+      // Auto-mint the MCP bearer token + link secret on first load.
+      if (!connectors.mobileBridge.apiToken) {
+        connectors.mobileBridge.apiToken = `lc_mcp_${crypto.randomBytes(24).toString("base64url")}`;
+      }
+      if (!connectors.mobileBridge.linkSecret) {
+        connectors.mobileBridge.linkSecret = crypto.randomBytes(32).toString("base64url");
+      }
+      if (!(connectors.mobileBridge.linkTtlSec > 0)) connectors.mobileBridge.linkTtlSec = 900;
       if (!Array.isArray(connectors.localMac.allowedPaths) || connectors.localMac.allowedPaths.length === 0) {
         connectors.localMac.allowedPaths = [...DEFAULT_CONFIG.connectors.localMac.allowedPaths];
       }
@@ -184,6 +234,7 @@ export class ConfigStore {
       connectors: {
         telegram: { ...this.config.connectors.telegram, ...patch.connectors?.telegram },
         localMac: { ...this.config.connectors.localMac, ...patch.connectors?.localMac },
+        mobileBridge: { ...this.config.connectors.mobileBridge, ...patch.connectors?.mobileBridge },
         webBrowser: { ...this.config.connectors.webBrowser, ...patch.connectors?.webBrowser },
       },
     };

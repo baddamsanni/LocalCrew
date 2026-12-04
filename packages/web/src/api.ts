@@ -81,8 +81,16 @@ export const api = {
   connectors: () => fetch("/api/connectors").then(json<ConnectorState>),
   setTelegram: (body: { action?: "connect" | "disconnect"; botToken?: string; allowedChatId?: number | null }) =>
     post<{ ok: boolean }>("/api/connectors/telegram", body),
-  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean }) =>
+  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean }) =>
     post<{ ok: boolean }>("/api/connectors/localmac", body),
+  setMobileBridge: (body: {
+    enabled?: boolean;
+    publicUrl?: string | null;
+    useTunnel?: boolean;
+    tunnelToken?: string | null;
+    linkTtlSec?: number;
+    regenerateToken?: boolean;
+  }) => post<{ ok: boolean }>("/api/connectors/mobilebridge", body),
   setWebBrowser: (body: { enabled?: boolean; engine?: "auto" | "headless"; searchApiKey?: string | null }) =>
     post<{ ok: boolean }>("/api/connectors/webbrowser", body),
   upsertMcpServer: (body: {

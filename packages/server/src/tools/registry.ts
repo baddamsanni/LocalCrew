@@ -161,6 +161,9 @@ export function builtinSpecs(deps: {
   macEnabled: () => boolean;
   webEnabled: () => boolean;
   attachments?: AttachmentStore;
+  /** "Allow remote handoff to local Devin" toggle — gates send_to_local_devin. */
+  devinHandoff?: () => boolean;
+  sendToDevin?: (args: { filePath: string; prompt: string; autoSend?: boolean }) => Promise<ToolResult>;
 }): ToolSpec[] {
   const { mac, web, macEnabled, webEnabled, attachments } = deps;
   const hasAttachments = (c: Pick<RegistryContext, "localBrain" | "sessionId">) =>
@@ -401,6 +404,31 @@ export function builtinSpecs(deps: {
             : [],
         });
       },
+    },
+    {
+      name: "send_to_local_devin",
+      description:
+        "Attach a file from an approved folder into the running Devin app/browser window on this Mac, type a prompt and hit Send",
+      parametersSchema: obj(
+        {
+          filePath: { type: "string" },
+          prompt: { type: "string" },
+          autoSend: { type: "boolean" },
+        },
+        ["filePath", "prompt"],
+      ),
+      requiresLocalBrain: true,
+      requiresApproval: false,
+      enabled: () => macEnabled() && (deps.devinHandoff?.() ?? true),
+      describeCall: (a) => `Hand off ${base(a.filePath)} to Devin`,
+      run: (c) =>
+        deps.sendToDevin
+          ? deps.sendToDevin({
+              filePath: String(c.args.filePath ?? ""),
+              prompt: String(c.args.prompt ?? ""),
+              autoSend: c.args.autoSend !== false,
+            })
+          : Promise.resolve({ ok: false, error: "Devin bridge unavailable" }),
     },
   ];
 }
