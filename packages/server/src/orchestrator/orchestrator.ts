@@ -163,6 +163,18 @@ export function isLocalFileQuery(prompt: string): boolean {
   return FILE_Q_RE.test(p) && FILE_ACTION_RE.test(p);
 }
 
+const SYSTEM_Q_RE =
+  /\b(ram|memory|mem\b|cpu|gpu|system\s+(stats|usage|load|info)|top\s+(apps?|process(es)?)|which\s+apps?|apps?\s+(using|eating|consuming)|how much (ram|memory)|free (ram|memory)|memory usage|resource)/i;
+
+/**
+ * System-stats questions ("check my ram", "what apps use a lot of memory") —
+ * prefetched via get_system_ram_and_top_apps so the model answers with real
+ * numbers without ever emitting a marker.
+ */
+export function isSystemQuery(prompt: string): boolean {
+  return SYSTEM_Q_RE.test(prompt.trim());
+}
+
 /** Match a user-mentioned folder name to one of the approved dirs. */
 function mentionedDir(prompt: string, allowedDirs: string[]): string | undefined {
   return allowedDirs.find((d) => {
@@ -274,6 +286,14 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     }
     emit({ type: "run:status", runId, label: "Used Local Mac: scanned approved folders" });
     promptText = `${opts.prompt}\n\n${lines.join("\n")}`;
+  } else if (opts.tools && isSystemQuery(opts.prompt)) {
+    emit({ type: "run:status", runId, label: "Local Mac → get_system_ram_and_top_apps" });
+    const stats = await opts.tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 10 } });
+    promptText =
+      `${opts.prompt}\n\n[Local Mac Connector is ACTIVE — real system stats below. ` +
+      `Answer with this actual RAM breakdown and top-apps list — never say you lack access to system info.]\n` +
+      (stats.ok ? stats.result! : `(stats failed: ${stats.error})`);
+    emit({ type: "run:status", runId, label: "Used Local Mac: read system stats" });
   }
 
   /** Rolling summary of compacted history — appended to every system prompt. */

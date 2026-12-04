@@ -387,3 +387,57 @@ describe("runChat — Local Mac prefetch router", () => {
     expect(userMsg).toBe("write a haiku");
   });
 });
+
+describe("runChat — system stats prefetch", () => {
+  class PlainProvider implements LLMProvider {
+    id = "local" as const;
+    label = "P";
+    modelName = "p";
+    isReady = () => true;
+    readyHint = () => undefined;
+    callsSeen: TurnOptions[] = [];
+    async generateTurn(opts: TurnOptions): Promise<string> {
+      this.callsSeen.push(opts);
+      return "Your RAM usage is X";
+    }
+  }
+
+  it("isSystemQuery catches RAM/app asks, ignores files and chat", async () => {
+    const { isSystemQuery, isLocalFileQuery } = await import("../src/orchestrator/orchestrator.js");
+    for (const q of ["check my ram", "what apps are using a lot of memory", "check memory using cmd tools", "how much free ram do I have"]) {
+      expect(isSystemQuery(q), q).toBe(true);
+    }
+    for (const q of ["hi", "list files on Desktop", "how many files in Downloads"]) {
+      expect(isSystemQuery(q), q).toBe(false);
+    }
+    // File asks must NOT route to system stats.
+    expect(isSystemQuery("find my resume")).toBe(false);
+  });
+
+  it("injects real RAM + top-apps JSON into the turn", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { LocalMacTools } = await import("../src/connectors/localMac.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lc-stats-"));
+    const tools = new LocalMacTools({ allowedPaths: () => [dir], isLocalBrain: () => true });
+    const provider = new PlainProvider();
+    const events: CrewEvent[] = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "check my ram and what apps using a lot",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toContain("Local Mac Connector is ACTIVE");
+    expect(userMsg).toContain('"usedRamGb"');
+    expect(userMsg).toContain('"topApps"');
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("get_system_ram_and_top_apps"))).toBe(true);
+  });
+});

@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { memoryStats } from "../hardware.js";
 
 export interface ToolCall {
   name: string;
@@ -216,6 +218,63 @@ export class LocalMacTools {
     }
   }
 
+  /**
+   * Read-only system stats: real RAM usage (hardware.ts helper — Activity
+   * Monitor parity) + top memory-consuming apps from a fixed `ps` query.
+   * No arbitrary shell input — the command is hardcoded; `limit` is clamped.
+   */
+  getSystemRamAndTopApps({ limit = 10 }: { limit?: number } = {}): ToolResult {
+    const stats = memoryStats();
+    const total = stats.totalRamGb;
+    const used = stats.usedRamGb;
+    const free = Math.round((total - used) * 10) / 10;
+    const cap = Math.min(Math.max(Math.trunc(limit) || 10, 1), 25);
+
+    const apps = new Map<string, { memoryMb: number; processCount: number }>();
+    try {
+      // Sorted by RSS desc. `comm` is the executable name/path — no args needed.
+      const out = execFileSync("ps", ["-Aceo", "pid,rss,comm", "-r"], {
+        encoding: "utf8",
+        timeout: 5000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      for (const line of out.split("\n").slice(1)) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+        if (!m) continue;
+        const rssKb = Number(m[2]);
+        if (!(rssKb > 0)) continue;
+        // Basename + strip helper/rendered suffixes so "Google Chrome Helper
+        // (Renderer)" folds into "Google Chrome".
+        const name = path
+          .basename(m[3])
+          .replace(/\s+Helper.*$/i, "")
+          .replace(/\.app$/i, "")
+          .trim() || m[3];
+        const entry = apps.get(name) ?? { memoryMb: 0, processCount: 0 };
+        entry.memoryMb += rssKb / 1024;
+        entry.processCount++;
+        apps.set(name, entry);
+      }
+    } catch (e) {
+      return { ok: false, error: `ps query failed: ${e instanceof Error ? e.message : e}` };
+    }
+
+    const topApps = [...apps.entries()]
+      .sort((a, b) => b[1].memoryMb - a[1].memoryMb)
+      .slice(0, cap)
+      .map(([name, v]) => ({
+        name,
+        memoryMb: Math.round(v.memoryMb),
+        memoryGb: Math.round((v.memoryMb / 1024) * 100) / 100,
+        processCount: v.processCount,
+      }));
+
+    return {
+      ok: true,
+      result: JSON.stringify({ totalRamGb: total, usedRamGb: used, freeRamGb: free, topApps }, null, 2),
+    };
+  }
+
   // ---- Word (.docx) tools ---------------------------------------------------
 
   /** Read a .docx: clean text via mammoth + a paragraph-index outline via jszip. */
@@ -369,6 +428,10 @@ export class LocalMacTools {
             directory: call.args.directory ? String(call.args.directory) : undefined,
             recursive: typeof call.args.recursive === "boolean" ? call.args.recursive : true,
           });
+        case "get_system_ram_and_top_apps":
+          return this.getSystemRamAndTopApps({
+            limit: typeof call.args.limit === "number" ? call.args.limit : 10,
+          });
         case "read_local_file":
           return this.readLocalFile({ path: String(call.args.path ?? "") });
         case "send_file_to_telegram":
@@ -409,6 +472,7 @@ export class LocalMacTools {
       '<<tool:search_local_files {"query":"resume", "directory":"~/Desktop"}>>\n' +
       '<<tool:read_local_file {"path":"~/Desktop/notes.md"}>> — also reads .docx files\n' +
       '<<tool:send_file_to_telegram {"path":"~/Desktop/resume.pdf", "caption":"Here you go"}>>\n' +
+      '<<tool:get_system_ram_and_top_apps {"limit":10}>> — real RAM usage + top memory-consuming apps\n' +
       '<<tool:read_word_doc {"path":"~/Documents/report.docx"}>>\n' +
       '<<tool:edit_word_doc {"path":"~/Documents/report.docx", "replacements":[{"find":"Draft","replace":"Final"}], "appendParagraphs":["Added by localcrew"], "saveAsNewFile":"report-v2.docx"}>>\n' +
       "Never claim you read or sent a file unless a tool result confirms it."

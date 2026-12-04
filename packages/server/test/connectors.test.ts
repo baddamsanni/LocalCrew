@@ -243,3 +243,27 @@ describe("LocalMacTools — list_or_count_files", () => {
     }
   });
 });
+
+describe("LocalMacTools — get_system_ram_and_top_apps", () => {
+  it("returns real RAM stats + aggregated top apps", async () => {
+    const r = await tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 5 } });
+    expect(r.ok).toBe(true);
+    const data = JSON.parse(r.result!);
+    expect(data.totalRamGb).toBeGreaterThan(0);
+    expect(data.usedRamGb).toBeGreaterThan(0);
+    expect(data.usedRamGb).toBeLessThanOrEqual(data.totalRamGb);
+    expect(data.topApps.length).toBeGreaterThan(0);
+    expect(data.topApps.length).toBeLessThanOrEqual(5);
+    expect(data.topApps[0]).toHaveProperty("memoryMb");
+    expect(data.topApps[0]).toHaveProperty("processCount");
+    // Sorted desc by memory.
+    expect(data.topApps[0].memoryMb).toBeGreaterThanOrEqual(data.topApps.at(-1)!.memoryMb);
+  });
+
+  it("gated behind the local brain like every other tool", async () => {
+    isLocal = false;
+    const r = await tools.execute({ name: "get_system_ram_and_top_apps", args: {} });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("local GGUF");
+  });
+});
