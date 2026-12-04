@@ -78,6 +78,8 @@ export const api = {
     post<{ ok: boolean }>("/api/connectors/telegram", body),
   setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[] }) =>
     post<{ ok: boolean }>("/api/connectors/localmac", body),
+  setWebBrowser: (body: { enabled?: boolean; engine?: "auto" | "headless" }) =>
+    post<{ ok: boolean }>("/api/connectors/webbrowser", body),
 
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),

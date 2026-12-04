@@ -65,6 +65,12 @@ export interface AppConfig {
       /** Sandboxed directories the local agent may touch. */
       allowedPaths: string[];
     };
+    webBrowser: {
+      /** Live web reading — works on local AND cloud brains (no file access). */
+      enabled: boolean;
+      /** "auto" = fast fetch with Chrome fallback; "headless" = always render. */
+      engine: "auto" | "headless";
+    };
   };
 }
 
@@ -89,6 +95,7 @@ export const DEFAULT_CONFIG: AppConfig = {
         path.join(HOME_DIR, "workspace"),
       ],
     },
+    webBrowser: { enabled: false, engine: "auto" },
   },
 };
 
@@ -113,7 +120,11 @@ export class ConfigStore {
       const connectors = {
         telegram: { ...DEFAULT_CONFIG.connectors.telegram, ...raw.connectors?.telegram },
         localMac: { ...DEFAULT_CONFIG.connectors.localMac, ...raw.connectors?.localMac },
+        webBrowser: { ...DEFAULT_CONFIG.connectors.webBrowser, ...raw.connectors?.webBrowser },
       };
+      if (connectors.webBrowser.engine !== "auto" && connectors.webBrowser.engine !== "headless") {
+        connectors.webBrowser.engine = "auto";
+      }
       if (!Array.isArray(connectors.localMac.allowedPaths) || connectors.localMac.allowedPaths.length === 0) {
         connectors.localMac.allowedPaths = [...DEFAULT_CONFIG.connectors.localMac.allowedPaths];
       }
@@ -136,6 +147,7 @@ export class ConfigStore {
       connectors: {
         telegram: { ...this.config.connectors.telegram, ...patch.connectors?.telegram },
         localMac: { ...this.config.connectors.localMac, ...patch.connectors?.localMac },
+        webBrowser: { ...this.config.connectors.webBrowser, ...patch.connectors?.webBrowser },
       },
     };
     fs.mkdirSync(path.dirname(this.path), { recursive: true });

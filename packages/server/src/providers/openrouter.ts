@@ -111,7 +111,7 @@ export class OpenRouterProvider implements LLMProvider {
       }
     };
 
-    for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
       buffer += decoder.decode(chunk, { stream: true });
       let idx: number;
       while ((idx = buffer.indexOf("\n")) !== -1) {

@@ -167,6 +167,10 @@ export interface ConnectorState {
     locked: boolean;
     allowedPaths: string[];
   };
+  webBrowser: {
+    enabled: boolean;
+    engine: "auto" | "headless";
+  };
 }
 
 /** Hosted OpenAI-compatible services selectable in the CREW BRAIN dropdown. */

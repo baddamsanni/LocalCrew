@@ -125,7 +125,7 @@ export class Downloader {
 
     try {
       if (!res.body) throw new Error("Empty response body");
-      for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
         if (!file.write(chunk)) {
           await new Promise<void>((resolve) => file.once("drain", resolve));
         }

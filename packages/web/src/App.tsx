@@ -450,7 +450,9 @@ export function App() {
         progress={progress}
         engineStatus={engineStatus}
         notesRefreshKey={notesRefreshKey}
-        connectorsActive={Boolean(connectors?.telegram.enabled || connectors?.localMac.active)}
+        connectorsActive={Boolean(
+          connectors?.telegram.enabled || connectors?.localMac.active || connectors?.webBrowser.enabled,
+        )}
         connectorsRefreshKey={connectorsRefreshKey}
         mode={mode}
         paneOpen={paneOpen}

@@ -1,7 +1,7 @@
 import type { ChatMessage } from "../engine.js";
 import { AGENT_SYSTEM } from "../orchestrator/prompts.js";
 import type { LLMProvider } from "../providers/types.js";
-import { LocalMacTools, parseToolCalls, stripToolMarkers } from "./localMac.js";
+import { parseToolCalls, stripToolMarkers, type ToolCall, type ToolResult } from "./localMac.js";
 
 export interface ConnectorTurnOptions {
   provider: LLMProvider;
@@ -10,7 +10,10 @@ export interface ConnectorTurnOptions {
   contextNote?: string;
   prompt: string;
   /** When set, the agent may emit <<tool:…>> markers to call sandboxed tools. */
-  tools?: LocalMacTools;
+  tools?: {
+    execute(call: ToolCall): Promise<ToolResult>;
+    describeForPrompt(): string;
+  };
   /** Persist each assistant turn (visible text, markers stripped). */
   recordAssistant?: (text: string) => void;
   maxRounds?: number;

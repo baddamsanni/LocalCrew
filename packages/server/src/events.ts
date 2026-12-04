@@ -32,6 +32,10 @@ export interface ConnectorStatePayload {
     locked: boolean;
     allowedPaths: string[];
   };
+  webBrowser: {
+    enabled: boolean;
+    engine: "auto" | "headless";
+  };
 }
 
 export interface AgentMessagePayload {

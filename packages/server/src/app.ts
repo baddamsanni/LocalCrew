@@ -14,6 +14,7 @@ import { getModelById } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
+import { WebBrowserTools } from "./connectors/webBrowser.js";
 import { runConnectorTurn } from "./connectors/runner.js";
 import { TelegramBridge } from "./connectors/telegram.js";
 import { runChat, type CrewEvent } from "./orchestrator/orchestrator.js";
@@ -98,6 +99,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   };
 
   const localMacActive = () => config.get().connectors.localMac.enabled && localBrainActive();
+  const webBrowserEnabled = () => config.get().connectors.webBrowser.enabled;
 
   const macTools = new LocalMacTools({
     allowedPaths: () => config.get().connectors.localMac.allowedPaths,
@@ -109,6 +111,30 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     },
     backupDir: () => path.join(workspace.dir, "backups"),
   });
+
+  const webTools = new WebBrowserTools({
+    isEnabled: webBrowserEnabled,
+    engine: () => config.get().connectors.webBrowser.engine,
+  });
+
+  /**
+   * Combined tool surface for a chat turn — deterministic routing:
+   * scrape_* → Web Browser (any brain), everything else → Local Mac
+   * (local brain only). Returns undefined when no connector tools are live.
+   */
+  const toolsForTurn = () => {
+    const mac = localMacActive();
+    const web = webBrowserEnabled();
+    if (!mac && !web) return undefined;
+    if (mac && !web) return macTools;
+    if (web && !mac) return webTools;
+    return {
+      execute: (call: { name: string; args: Record<string, unknown> }) =>
+        (call.name.startsWith("scrape_") ? webTools : macTools).execute(call),
+      describeForPrompt: () => webTools.describeForPrompt() + macTools.describeForPrompt(),
+      allowedDirs: () => macTools.allowedDirs(),
+    };
+  };
 
   const connectorState = (): ConnectorStatePayload => {
     const t = config.get().connectors.telegram;
@@ -127,6 +153,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         active: localMacActive(),
         locked: providers.activeId() !== "local" || !localBrainActive(),
         allowedPaths: m.allowedPaths,
+      },
+      webBrowser: {
+        enabled: config.get().connectors.webBrowser.enabled,
+        engine: config.get().connectors.webBrowser.engine,
       },
     };
   };
@@ -170,7 +200,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       history: ctx.messages,
       contextNote: ctx.contextNote,
       prompt: text,
-      tools: localMacActive() ? macTools : undefined,
+      tools: toolsForTurn(),
       recordAssistant: (content) => {
         const msg = db.addAgentMessage(null, "assistant", content);
         const messageId = crypto.randomUUID();
@@ -318,7 +348,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       ? estimateTokens(msgs.slice(-8)) + summaryTokens
       : estimateTokens(msgs);
     // Fixed prompt overhead: base system prompt (+ tool contract when live).
-    const systemTokens = 350 + (localMacActive() ? 450 : 0);
+    const systemTokens = 350 + (localMacActive() ? 450 : 0) + (webBrowserEnabled() ? 300 : 0);
     const used = historyTokens + systemTokens + 64; // + current-prompt margin
     return {
       usedTokens: used,
@@ -529,6 +559,20 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     },
   );
 
+  app.post<{ Body: { enabled?: boolean; engine?: string } }>("/api/connectors/webbrowser", async (req, reply) => {
+    const b = req.body ?? {};
+    const w = config.get().connectors.webBrowser;
+    const engine = b.engine === "headless" ? "headless" : b.engine === "auto" ? "auto" : w.engine;
+    config.update({
+      connectors: {
+        ...config.get().connectors,
+        webBrowser: { enabled: b.enabled ?? w.enabled, engine },
+      },
+    });
+    emitConnectors();
+    return { ok: true };
+  });
+
   // ---- Tasks / agents ---------------------------------------------------------------
   app.get("/api/tasks", async () => ({ tasks: db.listTasks() }));
 
@@ -633,7 +677,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         mode,
         history: ctx.messages,
         contextNote: ctx.contextNote,
-        tools: localMacActive() ? macTools : undefined,
+        tools: toolsForTurn(),
+        web: webBrowserEnabled() ? { scrape: (url) => webTools.scrapeWebpage({ url }) } : undefined,
         provider,
         emit: write,
         recordMessage: say,

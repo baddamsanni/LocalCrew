@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { GbnfJsonSchema } from "node-llama-cpp";
-import { parseToolCalls, stripToolMarkers, type LocalMacTools } from "../connectors/localMac.js";
+import { parseToolCalls, stripToolMarkers, type LocalMacTools, type ToolCall, type ToolResult } from "../connectors/localMac.js";
+import { extractUrls } from "../connectors/webBrowser.js";
 import type { ChatMessage } from "../engine.js";
 import type { LLMProvider } from "../providers/types.js";
 import {
@@ -73,8 +74,16 @@ export interface RunChatOptions {
   history: ChatMessage[];
   /** Rolling summary of compacted older turns — merged into every system prompt. */
   contextNote?: string;
-  /** Sandboxed Local Mac tools — present ONLY when a local brain is active. */
-  tools?: LocalMacTools;
+  /** Tool surface for this turn — Local Mac (local brain only) and/or Web
+   * Browser (any brain). Anything with execute() + describeForPrompt(). */
+  tools?: {
+    execute(call: ToolCall): Promise<ToolResult>;
+    describeForPrompt(): string;
+    /** Approved dirs for the file prefetch (LocalMacTools only). */
+    allowedDirs?(): string[];
+  };
+  /** Web URL pre-scraper — present when the Web Browser connector is on. */
+  web?: { scrape(url: string): Promise<ToolResult> };
   provider: LLMProvider;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
@@ -263,7 +272,37 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   // File/folder questions get REAL fs results injected into the prompt — the
   // model answers from data even if it never emits a <<tool:…>> marker.
   let promptText = opts.prompt;
-  if (opts.tools && isLocalFileQuery(opts.prompt)) {
+
+  // ---- Web URL prefetch router --------------------------------------------
+  // URLs in the prompt get scraped in Node BEFORE the turn — the model gets
+  // real page markdown even if it never emits a <<tool:…>> marker.
+  if (opts.web) {
+    const urls = extractUrls(opts.prompt);
+    if (urls.length > 0) {
+      const pages: string[] = [
+        "[Web Browser Connector is ACTIVE — real scraped page content is below. " +
+          "Answer from this data directly — never say you cannot browse the internet.]",
+      ];
+      for (const url of urls) {
+        emit({ type: "run:status", runId, label: `Web Browser → scrape_webpage` });
+        const r = await opts.web.scrape(url);
+        if (r.ok) {
+          try {
+            const p = JSON.parse(r.result!) as { url: string; title: string; markdownContent: string };
+            pages.push(`<webpage url="${p.url}" title="${p.title.replace(/"/g, "'")}">\n${p.markdownContent}\n</webpage>`);
+          } catch {
+            pages.push(`<webpage url="${url}">\n${r.result}\n</webpage>`);
+          }
+        } else {
+          pages.push(`<webpage url="${url}">(scrape failed: ${r.error})</webpage>`);
+        }
+      }
+      emit({ type: "run:status", runId, label: `Used Web Browser: scraped ${urls.length} page${urls.length > 1 ? "s" : ""}` });
+      promptText = `${promptText}\n\n${pages.join("\n\n")}`;
+    }
+  }
+
+  if (opts.tools?.allowedDirs && isLocalFileQuery(opts.prompt)) {
     const allowed = opts.tools.allowedDirs();
     const lines = [
       "[Local Mac Connector is ACTIVE — real filesystem results are below. " +
@@ -286,7 +325,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     }
     emit({ type: "run:status", runId, label: "Used Local Mac: scanned approved folders" });
     promptText = `${opts.prompt}\n\n${lines.join("\n")}`;
-  } else if (opts.tools && isSystemQuery(opts.prompt)) {
+  } else if (opts.tools?.allowedDirs && isSystemQuery(opts.prompt)) {
     emit({ type: "run:status", runId, label: "Local Mac → get_system_ram_and_top_apps" });
     const stats = await opts.tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 10 } });
     promptText =

@@ -1,4 +1,4 @@
-import { FolderLock, KeyRound, Loader2, Lock, Plug, Send, Unplug } from "lucide-react";
+import { FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Send, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ConnectorState } from "../types";
@@ -81,6 +81,7 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
 
   const tg = state.telegram;
   const mac = state.localMac;
+  const web = state.webBrowser;
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -192,6 +193,39 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
             The agent can only touch these directories — nothing else on this Mac. Tools are suspended
             automatically while a cloud brain is active.
+          </p>
+        </Card>
+
+        <Card
+          icon={<Globe size={17} />}
+          title="Web Browser"
+          sub="Live web & scraping — the agent fetches and reads real pages as clean markdown"
+          badge={web.enabled ? <Badge tone="green">Connected</Badge> : <Badge tone="zinc">Off</Badge>}
+        >
+          <label className="flex items-center justify-between rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+            <span className="text-sm">Enable web browsing &amp; page scraping</span>
+            <input
+              type="checkbox"
+              checked={web.enabled}
+              disabled={busy}
+              onChange={(e) => void act(() => api.setWebBrowser({ enabled: e.target.checked }))}
+              className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
+            />
+          </label>
+          <p className="mt-3 text-[11px] font-medium uppercase tracking-wider text-zinc-400">Scraping engine</p>
+          <select
+            value={web.engine}
+            disabled={busy || !web.enabled}
+            onChange={(e) => void act(() => api.setWebBrowser({ engine: e.target.value as "auto" | "headless" }))}
+            className={`${inputCls} mt-1 disabled:opacity-50`}
+          >
+            <option value="auto">Auto (Fast Fetch + Chrome Fallback)</option>
+            <option value="headless">Headless Chrome (JS-Rendered)</option>
+          </select>
+          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
+            Unlike Local Mac (locked to local models for file privacy), Web Browser works with both local
+            GGUF models and Cloud APIs. Pages are reduced to clean markdown under a strict token cap, and
+            private/local addresses are always blocked.
           </p>
         </Card>
 
