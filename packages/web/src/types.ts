@@ -120,6 +120,31 @@ export interface SessionMessage {
   seq?: number;
   kind?: "text" | "note";
   noteFile?: string;
+  /** Documents the user attached to this message. */
+  attachments?: Array<{ id: string; filename: string; sizeBytes?: number; mimeType?: string }>;
+  /** Downloadable output files produced for this turn. */
+  files?: FileCard[];
+}
+
+/** A document uploaded via the paperclip / drag-drop (parsed server-side). */
+export interface UploadedAttachment {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  pageCount?: number;
+  previewSnippet?: string;
+}
+
+/** Downloadable output file rendered as a card under the assistant's reply. */
+export interface FileCard {
+  fileId: string;
+  filename: string;
+  sizeBytes: number;
+  downloadUrl: string;
+  diffSummary?: string;
+  beforeText?: string;
+  afterText?: string;
 }
 
 export interface SubagentArtifact {
@@ -267,6 +292,7 @@ export type CrewEvent =
       approval: { id: string; tool: string; summary: string; detail: Record<string, unknown> };
     }
   | { type: "preview"; runId: string; preview: PreviewPayload }
+  | { type: "file_ready"; runId: string; file: FileCard }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
 /** Rich artifact payload for the Workbench "Preview & Diff" tab. */
@@ -290,7 +316,15 @@ export interface SubagentState {
 
 /** Items rendered in the chat feed. `seq` is the monotonic render order. */
 export type FeedItem =
-  | { kind: "user"; id?: string; text: string; ts: string; seq: number }
+  | {
+      kind: "user";
+      id?: string;
+      text: string;
+      /** Documents attached to this message. */
+      attachments?: Array<{ id: string; filename: string; sizeBytes?: number }>;
+      ts: string;
+      seq: number;
+    }
   | {
       kind: "agent";
       id?: string;
@@ -299,6 +333,8 @@ export type FeedItem =
       status: "thinking" | "writing" | "done";
       /** Live step label from run:status events ("Scanning ~/Downloads…"). */
       activity?: string;
+      /** Download cards produced this turn (file_ready). */
+      files?: FileCard[];
       persisted?: boolean;
       ts: string;
       seq: number;

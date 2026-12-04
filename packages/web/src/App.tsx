@@ -297,8 +297,9 @@ export function App() {
         if (m.kind === "note") {
           return { kind: "note", title: m.content.replace(/^Note saved: /, ""), file: m.noteFile ?? "", ts: m.ts, seq };
         }
-        if (m.role === "user") return { kind: "user", id: m.id, text: m.content, ts: m.ts, seq };
-        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, ts: m.ts, seq };
+        if (m.role === "user")
+          return { kind: "user", id: m.id, text: m.content, attachments: m.attachments, ts: m.ts, seq };
+        return { kind: "agent", id: m.id, agent: toChatAgent(m.agent ?? "system"), text: m.content, status: "done", persisted: true, files: m.files, ts: m.ts, seq };
       }),
     );
     const arts = session.artifacts ?? [];
@@ -317,7 +318,7 @@ export function App() {
   );
 
   const send = useCallback(
-    (prompt: string) => {
+    (prompt: string, atts?: import("./types").UploadedAttachment[]) => {
       // Lock the session + mode for the whole request lifecycle — nothing
       // downstream may switch the active chat or flip the toggle mid-turn.
       const lockedSession = activeSessionId;
@@ -332,13 +333,20 @@ export function App() {
       liveMapRef.current.set("assistant", assistantMessageId);
       setFeed((f) => [
         ...f,
-        { kind: "user", id: userMessageId, text: prompt, ts: now(), seq: nextSeq() },
+        {
+          kind: "user",
+          id: userMessageId,
+          text: prompt,
+          attachments: atts?.map((a) => ({ id: a.attachmentId, filename: a.filename, sizeBytes: a.sizeBytes })),
+          ts: now(),
+          seq: nextSeq(),
+        },
         { kind: "agent", id: assistantMessageId, agent: "assistant", text: "", status: "thinking", ts: now(), seq: nextSeq() },
       ]);
       setRunning(true);
       setRunStatus(null);
       if (lockedMode === "builder") setSubagents([]);
-      void streamChat({ prompt, sessionId: lockedSession ?? undefined, mode: lockedMode }, (evt) => {
+      void streamChat({ prompt, sessionId: lockedSession ?? undefined, mode: lockedMode, attachmentIds: atts?.map((a) => a.attachmentId) }, (evt) => {
         switch (evt.type) {
           case "run:started":
             sessionRef.current = evt.sessionId;
@@ -394,6 +402,9 @@ export function App() {
             setPaneTab("preview");
             setPaneOpen(true);
             break;
+          case "file_ready":
+            updateLiveAgent("assistant", (it) => ({ ...it, files: [...(it.files ?? []), evt.file] }));
+            break;
           case "run:done":
             setRunning(false);
             setRunStatus(null);
@@ -438,6 +449,22 @@ export function App() {
 
   const openFile = useCallback((path: string) => {
     void api.openSystemPath(path).catch(() => undefined);
+  }, []);
+
+  const uploadAttachment = useCallback((file: File) => api.uploadFile(file), []);
+
+  const viewDiff = useCallback((file: import("./types").FileCard) => {
+    setPreviews((ps) => [
+      ...ps,
+      {
+        kind: "docx-diff",
+        title: file.filename,
+        beforeText: file.beforeText ?? "",
+        afterText: file.afterText ?? "",
+      },
+    ]);
+    setPaneTab("preview");
+    setPaneOpen(true);
   }, []);
 
   const restoreBackup = useCallback((path: string, backup?: string) => {
@@ -569,6 +596,8 @@ export function App() {
             .catch(() => undefined)
         }
         onSend={send}
+        onUpload={uploadAttachment}
+        onViewDiff={viewDiff}
         onCompact={compactCtx}
         onBackToOnboarding={() => setEntered(false)}
       />

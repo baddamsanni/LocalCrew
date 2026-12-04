@@ -20,6 +20,17 @@ export interface ToolResult {
     backupPath?: string;
     beforeText: string;
     afterText: string;
+    title?: string;
+  };
+  /** Optional downloadable file card emitted as `file_ready` (edit_attached_document). */
+  fileReady?: {
+    fileId: string;
+    filename: string;
+    sizeBytes: number;
+    downloadUrl: string;
+    diffSummary?: string;
+    beforeText?: string;
+    afterText?: string;
   };
 }
 
@@ -509,22 +520,94 @@ export class LocalMacTools {
   }
 }
 
-const TOOL_RE = /<<tool:(\w+)\s*(\{[\s\S]*?\})\s*>>/g;
+// Two accepted marker formats: our explicit <<tool:name {json}>> contract AND
+// Gemma 4's native <|tool_call>call:name {json}<tool_call|> syntax — 4B/8B
+// models fall back to native syntax despite the prompt contract.
+const MARKER_HEAD_RE = /<<tool:(\w+)|<\|tool_call>call:(?:tool:)?(\w+)/g;
+const MARKER_END_RE = /^\s*(?:>>|<tool_call\|>|<\|tool_call\|>|<\/\|tool_call>)/;
 
-/** Extract <<tool:name {json}>> markers from assistant output. */
+/** Slice a brace-balanced JSON object starting at text[start]=="{". */
+function balancedJson(text: string, start: number): string | undefined {
+  if (text[start] !== "{") return undefined;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (esc) {
+      esc = false;
+      continue;
+    }
+    if (c === "\\") {
+      esc = true;
+      continue;
+    }
+    if (c === '"') inStr = !inStr;
+    if (inStr) continue;
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(start, i + 1);
+  }
+  return undefined;
+}
+
+/** JSON.parse, tolerating Gemma's bare `key:value` argument style. */
+function parseArgs(raw: string): Record<string, unknown> | undefined {
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  } catch {
+    // Quote bare keys — {attachmentId: "x"} → {"attachmentId": "x"}.
+    const fixed = raw.replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":');
+    try {
+      const v = JSON.parse(fixed);
+      return v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/** Every marker span (head + balanced args + terminator) in `text`. */
+function markerSpans(text: string): Array<{ start: number; end: number; name: string; json?: string }> {
+  const spans: Array<{ start: number; end: number; name: string; json?: string }> = [];
+  for (const m of text.matchAll(MARKER_HEAD_RE)) {
+    const name = m[1] ?? m[2];
+    const brace = text.indexOf("{", m.index + m[0].length);
+    if (brace === -1 || text.slice(m.index + m[0].length, brace).trim() !== "") continue;
+    const json = balancedJson(text, brace);
+    if (!json) continue;
+    let end = brace + json.length;
+    const term = MARKER_END_RE.exec(text.slice(end));
+    if (term) end += term[0].length;
+    spans.push({ start: m.index, end, name, json });
+  }
+  return spans;
+}
+
+/** Extract tool markers from assistant output (both marker formats). */
 export function parseToolCalls(text: string): ToolCall[] {
   const calls: ToolCall[] = [];
-  for (const m of text.matchAll(TOOL_RE)) {
-    try {
-      calls.push({ name: m[1], args: JSON.parse(m[2]) as Record<string, unknown> });
-    } catch {
-      /* malformed marker — ignore */
-    }
+  for (const s of markerSpans(text)) {
+    const args = s.json ? parseArgs(s.json) : undefined;
+    if (args) calls.push({ name: s.name, args });
   }
   return calls;
 }
 
-/** Remove tool markers from the user-visible reply text. */
+/** Remove tool markers + Gemma-4 control tokens from user-visible text. */
 export function stripToolMarkers(text: string): string {
-  return text.replace(TOOL_RE, "").trim();
+  const spans = markerSpans(text);
+  let out = "";
+  let pos = 0;
+  for (const s of spans) {
+    out += text.slice(pos, s.start);
+    pos = s.end;
+  }
+  out += text.slice(pos);
+  return out
+    .replace(/<\|channel>[\s\S]*?<channel\|>/g, "") // <|channel>thought…<channel|> thinking blocks
+    .replace(/<\|tool_call>[\s\S]*?(?:<tool_call\|>|$)/g, "") // unparsed/malformed tool calls
+    .replace(/<tool_call\|>|<\|tool_call\|>|<\/\|tool_call>/g, "")
+    .replace(/<\|?(?:turn|channel|think|message|start|end)\|?>/g, "") // stray control tokens
+    .trim();
 }

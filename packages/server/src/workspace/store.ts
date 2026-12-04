@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { HOME_DIR } from "../paths.js";
+import type { FileCard } from "../attachments.js";
 import type { SubagentArtifact } from "../orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "../orchestrator/prompts.js";
 
@@ -19,6 +20,10 @@ export interface SessionMessage {
   /** "note" renders as a saved-note chip instead of a text bubble. */
   kind?: "text" | "note";
   noteFile?: string;
+  /** Documents the user attached to this message (paperclip/drag-drop uploads). */
+  attachments?: Array<{ id: string; filename: string; sizeBytes?: number; mimeType?: string }>;
+  /** Downloadable output files produced for this turn (file_ready cards). */
+  files?: FileCard[];
 }
 
 /** Cached condensation of older turns — covers messages with seq ≤ upToSeq. */

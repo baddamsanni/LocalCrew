@@ -1,5 +1,5 @@
-import { PanelLeftClose, PanelLeftOpen, PanelRight, RefreshCw, SendHorizonal } from "lucide-react";
-import { useState } from "react";
+import { FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, UploadCloud, X } from "lucide-react";
+import { useRef, useState } from "react";
 import type {
   ChatSessionMeta,
   ContextUsage,
@@ -11,6 +11,8 @@ import type {
   Mode,
   PreviewPayload,
   ProviderId,
+  FileCard,
+  UploadedAttachment,
   ProviderInfo,
   SubagentState,
   Task,
@@ -74,7 +76,10 @@ export interface WorkspaceProps {
   onRegisterModel: (input: { path?: string; url?: string; label?: string }) => void;
   onRemoveModel: (id: string) => void;
   onOpenSettings: () => void;
-  onSend: (prompt: string) => void;
+  onSend: (prompt: string, attachments?: UploadedAttachment[]) => void;
+  onUpload: (file: File) => Promise<UploadedAttachment>;
+  /** Open a file card's before/after diff in the Workbench preview tab. */
+  onViewDiff: (file: FileCard) => void;
   onCompact: () => void;
   onBackToOnboarding: () => void;
 }
@@ -142,17 +147,41 @@ const MODE_PLACEHOLDER: Record<Mode, string> = {
   builder: "Describe what to build — 3 sub-agents will work in the side pane",
 };
 
+const UPLOAD_RE = /\.(pdf|docx|txt|md)$/i;
+
 export function Workspace(props: WorkspaceProps) {
   const [draft, setDraft] = useState("");
+  const [pending, setPending] = useState<UploadedAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
   const activeProvider = props.providers.find((p) => p.active);
   const canSend = !props.running && Boolean(activeProvider?.ready);
   const showPane = props.view === "chat" && props.paneOpen;
 
+  const addFiles = (files: Iterable<File>) => {
+    const docs = [...files].filter((f) => UPLOAD_RE.test(f.name));
+    if (docs.length === 0) {
+      setUploadError("Only .pdf, .docx, .txt and .md files can be attached");
+      return;
+    }
+    setUploadError(null);
+    setUploading(true);
+    void Promise.all(docs.map((f) => props.onUpload(f)))
+      .then((atts) => setPending((p) => [...p, ...atts]))
+      .catch((e) => setUploadError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setUploading(false));
+  };
+
   const send = () => {
     const prompt = draft.trim();
-    if (!prompt || !canSend) return;
+    if (!prompt || !canSend || uploading) return;
     setDraft("");
-    props.onSend(prompt);
+    const atts = pending;
+    setPending([]);
+    props.onSend(prompt, atts.length ? atts : undefined);
   };
 
   return (
@@ -228,11 +257,40 @@ export function Workspace(props: WorkspaceProps) {
 
         {props.view === "chat" ? (
           <div className="flex min-h-0 flex-1">
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div
+              className="relative flex min-w-0 flex-1 flex-col"
+              onDragEnter={(e) => {
+                e.preventDefault();
+                dragDepth.current++;
+                setDragging(true);
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                if (--dragDepth.current <= 0) {
+                  dragDepth.current = 0;
+                  setDragging(false);
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                dragDepth.current = 0;
+                setDragging(false);
+                addFiles(e.dataTransfer.files);
+              }}
+            >
+              {dragging && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-indigo-400 bg-indigo-50/80 dark:bg-indigo-500/10">
+                  <span className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-indigo-600 shadow dark:bg-zinc-900 dark:text-indigo-300">
+                    <UploadCloud size={16} /> Drop a .pdf or .docx to attach it
+                  </span>
+                </div>
+              )}
               <ChatFeed
                 items={props.feed}
                 runStatus={props.runStatus}
                 onRespondApproval={props.onRespondApproval}
+                onViewDiff={props.onViewDiff}
                 empty={
                   <div className="max-w-sm text-center">
                     <h2 className="text-lg font-medium">What should the crew work on?</h2>
@@ -251,6 +309,27 @@ export function Workspace(props: WorkspaceProps) {
 
               <div className="shrink-0 px-4 pb-4">
                 <div className="mx-auto max-w-3xl">
+                  {pending.length > 0 && (
+                    <div className="mb-2 flex flex-wrap gap-1.5">
+                      {pending.map((a) => (
+                        <span
+                          key={a.attachmentId}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                        >
+                          <FileText size={12} className="text-indigo-500" />
+                          {a.filename}
+                          {a.pageCount ? <span className="text-zinc-400">· {a.pageCount}p</span> : null}
+                          <button
+                            onClick={() => setPending((p) => p.filter((x) => x.attachmentId !== a.attachmentId))}
+                            className="ml-0.5 rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-600 dark:hover:bg-zinc-700"
+                            title="Remove"
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="rounded-2xl border border-zinc-300 bg-white shadow-sm focus-within:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900 dark:focus-within:border-indigo-500">
                     <textarea
                       value={draft}
@@ -268,10 +347,31 @@ export function Workspace(props: WorkspaceProps) {
                       className="max-h-40 w-full resize-none bg-transparent px-4 pt-3 text-sm outline-none placeholder:text-zinc-400"
                     />
                     <div className="flex items-center justify-between px-2 pb-2">
-                      <ModeToggle mode={props.mode} onChange={props.onModeChange} />
+                      <div className="flex items-center gap-1">
+                        <ModeToggle mode={props.mode} onChange={props.onModeChange} />
+                        <input
+                          ref={fileInput}
+                          type="file"
+                          accept=".pdf,.docx,.txt,.md"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            addFiles(e.target.files ?? []);
+                            e.target.value = "";
+                          }}
+                        />
+                        <button
+                          onClick={() => fileInput.current?.click()}
+                          disabled={uploading}
+                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
+                          title="Attach a .pdf, .docx, .txt or .md"
+                        >
+                          <Paperclip size={16} className={uploading ? "animate-pulse" : ""} />
+                        </button>
+                      </div>
                       <button
                         onClick={send}
-                        disabled={!canSend || !draft.trim()}
+                        disabled={!canSend || !draft.trim() || uploading}
                         className="rounded-xl bg-zinc-900 p-2 text-white hover:bg-zinc-700 disabled:opacity-30 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
                         title="Send"
                       >
@@ -281,9 +381,12 @@ export function Workspace(props: WorkspaceProps) {
                   </div>
                   <p className="mt-1.5 flex items-center justify-center gap-2 text-[11px] text-zinc-400 dark:text-zinc-600">
                     <span>
-                      {props.running
-                        ? (props.runStatus ?? "Working…")
-                        : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`}
+                      {uploadError ??
+                        (props.running
+                          ? (props.runStatus ?? "Working…")
+                          : uploading
+                            ? "Uploading attachment…"
+                            : `Brain: ${activeProvider?.label ?? "none"} · ${activeProvider?.modelName ?? ""}`)}
                     </span>
                     {props.ctxUsage && (
                       <ContextMeter usage={props.ctxUsage} compacting={props.compacting} onCompact={props.onCompact} />

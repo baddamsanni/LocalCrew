@@ -33,6 +33,7 @@ also go over the global bus `GET /api/events`.
 | `subagent_assigned` / `subagent_chunk` / `subagent_done` | `subagent, title, text` | Builder's Architect/Executor/Reviewer |
 | `approval_required` | `approval{id, tool, summary, detail}` | mutating tool paused — see Approvals |
 | `preview` | `preview{kind, path?, backupPath?, beforeText?, afterText?, content?}` | Workbench "Preview & Diff" payload |
+| `file_ready` | `file{fileId, filename, sizeBytes, downloadUrl, diffSummary?, beforeText?, afterText?}` | attachment edit produced a downloadable file |
 | `run:done` | `sessionId, outcome, noteFile?, error?` | turn end (outcome: completed/clarify/error) |
 
 Global-bus extras: `agent:message` (persisted message), `chat:saved`,
@@ -97,6 +98,28 @@ fail closed.
 mutating and returns a `preview{kind:"docx-diff", beforeText, afterText,
 backupPath}` for the Workbench; `POST /api/docx/restore` copies a backup back.
 `POST /api/system/open` shells out to the OS file handler.
+
+## Attachments (`attachments.ts`)
+
+- `POST /api/chat/upload` (multipart, `.pdf/.docx/.txt/.md`, 25 MB cap) saves
+  the original to `workspace/uploads/<id>-<name>`, extracts text
+  (`pdf-parse`/`mammoth`/utf8) into a `.txt` sidecar, and records an
+  `index.json` entry — both survive restarts via `AttachmentStore.rescan()`.
+- Upload ids ride on `POST /api/chat/stream {attachmentIds}` →
+  `bindSession` links them to the chat; `forSession` gates
+  `read_attached_document` / `edit_attached_document` (available on **any**
+  brain — the user explicitly uploaded the file into chat).
+- `edit_attached_document` writes a NEW file to `workspace/outputs/
+  edited-<name>` (originals never mutated): `.docx` is a surgical
+  `word/document.xml` edit (run-level replace → whole-paragraph fallback,
+  appends inserted before `<w:sectPr>`), `.pdf` is a clean pdf-lib rebuild
+  from the edited text, `.txt/.md` a plain rewrite. Emits `file_ready` +
+  a `preview` diff.
+- `GET /api/files/download/:fileId` serves `workspace/outputs/` with
+  `Content-Disposition: attachment`.
+- Frontend: paperclip + drag-drop in `Workspace.tsx`, removable chips,
+  attachment chips in the user bubble, a download card + "View Diff"
+  (opens the Workbench diff tab) under the assistant reply in `ChatFeed.tsx`.
 
 ## Privacy invariants
 

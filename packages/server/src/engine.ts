@@ -136,9 +136,14 @@ export class Engine {
 
     const context = await this.model.createContext({ contextSize });
     try {
+      const { Gemma4ChatWrapper } = await import("node-llama-cpp");
+      const arch = String(this.model.architecture ?? "");
       const session = new LlamaChatSession({
         contextSequence: context.getSequence(),
         systemPrompt: opts.systemPrompt,
+        // Gemma 4 spends its whole budget inside a <|channel>thought block when
+        // reasoning is on — disable it so answers come straight through.
+        ...(arch.startsWith("gemma4") ? { chatWrapper: new Gemma4ChatWrapper({ reasoning: false }) } : {}),
       });
 
       const grammar = opts.jsonSchema

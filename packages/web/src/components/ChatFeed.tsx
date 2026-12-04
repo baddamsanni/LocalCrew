@@ -1,7 +1,7 @@
-import { Bot, Check, FileCheck, Hammer, Info, ShieldQuestion, X } from "lucide-react";
+import { Bot, Check, Diff, Download, FileCheck, FileText, Hammer, Info, Paperclip, ShieldQuestion, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { md } from "../markdown";
-import type { ChatAgent, FeedItem } from "../types";
+import type { ChatAgent, FeedItem, FileCard } from "../types";
 
 const AGENT_META: Record<ChatAgent, { label: string; Icon: typeof Bot; badge: string }> = {
   assistant: { label: "Assistant", Icon: Bot, badge: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300" },
@@ -9,7 +9,7 @@ const AGENT_META: Record<ChatAgent, { label: string; Icon: typeof Bot; badge: st
   system: { label: "System", Icon: Info, badge: "bg-zinc-500/10 text-zinc-500 dark:text-zinc-400" },
 };
 
-function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
+function AgentBubble({ item, onViewDiff }: { item: Extract<FeedItem, { kind: "agent" }>; onViewDiff?: (file: FileCard) => void }) {
   const meta = AGENT_META[item.agent] ?? AGENT_META.system;
   return (
     <div className="flex gap-3">
@@ -35,6 +35,46 @@ function AgentBubble({ item }: { item: Extract<FeedItem, { kind: "agent" }> }) {
             <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-zinc-400 align-middle" />
           )}
         </div>
+        {item.files?.map((f) => <FileCardView key={f.fileId} file={f} onViewDiff={onViewDiff} />)}
+      </div>
+    </div>
+  );
+}
+
+const fmtSize = (n: number) => (n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** Downloadable output file card (edited .docx/.pdf) under the assistant reply. */
+function FileCardView({ file, onViewDiff }: { file: FileCard; onViewDiff?: (file: FileCard) => void }) {
+  return (
+    <div className="mt-3 max-w-md rounded-xl border border-zinc-200 bg-white px-3.5 py-3 dark:border-zinc-700 dark:bg-zinc-900">
+      <div className="flex items-center gap-2.5">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
+          <FileText size={16} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-200">{file.filename}</p>
+          <p className="text-[11px] text-zinc-400">{fmtSize(file.sizeBytes)}</p>
+        </div>
+      </div>
+      {file.diffSummary && (
+        <p className="mt-2 line-clamp-2 text-[11px] text-zinc-500 dark:text-zinc-400">{file.diffSummary}</p>
+      )}
+      <div className="mt-2.5 flex items-center gap-2">
+        <a
+          href={file.downloadUrl}
+          download={file.filename}
+          className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+        >
+          <Download size={12} /> Download
+        </a>
+        {file.beforeText !== undefined && file.afterText !== undefined && (
+          <button
+            onClick={() => onViewDiff?.(file)}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <Diff size={12} /> View Diff
+          </button>
+        )}
       </div>
     </div>
   );
@@ -121,12 +161,14 @@ export function ChatFeed({
   empty,
   runStatus,
   onRespondApproval,
+  onViewDiff,
 }: {
   items: FeedItem[];
   empty: React.ReactNode;
   /** Live compact progress pill (builder mode). */
   runStatus?: string | null;
   onRespondApproval?: (id: string, approved: boolean) => void;
+  onViewDiff?: (file: FileCard) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Stick to the bottom only while the user hasn't scrolled up to read history.
@@ -169,8 +211,24 @@ export function ChatFeed({
           if (item.kind === "user") {
             return (
               <div key={key} className="flex justify-end">
-                <div className="max-w-2xl whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-100 px-4 py-2.5 text-sm dark:bg-zinc-800">
-                  {item.text}
+                <div className="max-w-2xl">
+                  {item.attachments && item.attachments.length > 0 && (
+                    <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
+                      {item.attachments.map((a) => (
+                        <span
+                          key={a.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                        >
+                          <Paperclip size={11} className="text-indigo-500" />
+                          {a.filename}
+                          {a.sizeBytes ? <span className="text-zinc-400">· {fmtSize(a.sizeBytes)}</span> : null}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-100 px-4 py-2.5 text-sm dark:bg-zinc-800">
+                    {item.text}
+                  </div>
                 </div>
               </div>
             );
@@ -186,7 +244,7 @@ export function ChatFeed({
               </div>
             );
           }
-          return <AgentBubble key={key} item={item} />;
+          return <AgentBubble key={key} item={item} onViewDiff={onViewDiff} />;
         })}
         {runStatus && (
           <div className="flex justify-center">

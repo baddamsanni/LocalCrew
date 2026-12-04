@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { AttachmentStore } from "../attachments.js";
 import type { LocalMacTools, ToolCall, ToolResult } from "../connectors/localMac.js";
 import type { WebBrowserTools } from "../connectors/webBrowser.js";
 
@@ -12,11 +13,12 @@ export interface ToolSpec {
   requiresLocalBrain: boolean;
   /** True ⇒ pauses for a human Approve card unless auto-approve is on. */
   requiresApproval: boolean;
-  /** Live connector gate — e.g. Local Mac enabled, Web Browser enabled. */
-  enabled?: () => boolean;
+  /** Live connector gate — e.g. Local Mac enabled, Web Browser enabled,
+   *  or "session has attachments" for document tools. */
+  enabled?: (ctx: Pick<RegistryContext, "localBrain" | "sessionId">) => boolean;
   /** One-line summary for approval cards and status pills. */
   describeCall(args: Record<string, unknown>): string;
-  run(call: ToolCall): Promise<ToolResult>;
+  run(call: ToolCall, ctx?: RegistryContext): Promise<ToolResult>;
 }
 
 export interface ApprovalRequest {
@@ -32,6 +34,8 @@ export interface ApprovalRequest {
 export interface RegistryContext {
   /** True while a local GGUF is the active brain. */
   localBrain: boolean;
+  /** Active chat session — gates session-scoped tools (attached documents). */
+  sessionId?: string;
   /** Ask a human before running an approval-gated call → resolves approved? */
   requestApproval?: (req: ApprovalRequest) => Promise<boolean>;
   /** Config flag: skip approvals for local edits ("Auto-approve local edits"). */
@@ -82,14 +86,14 @@ export class ToolRegistry {
   }
 
   /** Tools usable under `ctx` — cloud brains never even see local-brain tools. */
-  available(ctx: Pick<RegistryContext, "localBrain">): ToolSpec[] {
+  available(ctx: Pick<RegistryContext, "localBrain" | "sessionId">): ToolSpec[] {
     return [...this.specs.values()].filter(
-      (s) => !(s.requiresLocalBrain && !ctx.localBrain) && (s.enabled?.() ?? true),
+      (s) => !(s.requiresLocalBrain && !ctx.localBrain) && (s.enabled?.(ctx) ?? true),
     );
   }
 
   /** Prompt suffix describing available tools + the marker contract. */
-  describeForPrompt(ctx: Pick<RegistryContext, "localBrain">): string {
+  describeForPrompt(ctx: Pick<RegistryContext, "localBrain" | "sessionId">): string {
     const tools = this.available(ctx);
     if (tools.length === 0) return "";
     const lines = tools.map((t) => `<<tool:${t.name} ${JSON.stringify(exampleArgs(t))}>> — ${t.description}`);
@@ -113,7 +117,7 @@ export class ToolRegistry {
         error: `${call.name} is locked while a cloud brain is active — switch the Crew Brain to a local GGUF model`,
       };
     }
-    if (spec.enabled && !spec.enabled()) {
+    if (spec.enabled && !spec.enabled(ctx)) {
       return { ok: false, error: `${call.name} is unavailable — its connector is disabled` };
     }
     if (spec.requiresApproval && !ctx.autoApprove) {
@@ -127,7 +131,7 @@ export class ToolRegistry {
       if (!approved) return { ok: false, error: `Action denied by user: ${call.name}` };
     }
     try {
-      return await spec.run(call);
+      return await spec.run(call, ctx);
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
@@ -156,8 +160,11 @@ export function builtinSpecs(deps: {
   web: WebBrowserTools;
   macEnabled: () => boolean;
   webEnabled: () => boolean;
+  attachments?: AttachmentStore;
 }): ToolSpec[] {
-  const { mac, web, macEnabled, webEnabled } = deps;
+  const { mac, web, macEnabled, webEnabled, attachments } = deps;
+  const hasAttachments = (c: Pick<RegistryContext, "localBrain" | "sessionId">) =>
+    Boolean(attachments && attachments.forSession(c.sessionId).length > 0);
   return [
     {
       name: "list_or_count_files",
@@ -330,6 +337,70 @@ export function builtinSpecs(deps: {
       enabled: webEnabled,
       describeCall: (a) => `Fetch ${Array.isArray(a.urls) ? a.urls.length : "?"} pages`,
       run: (c) => web.scrapeMultipleUrls({ urls: Array.isArray(c.args.urls) ? (c.args.urls as string[]) : [] }),
+    },
+    {
+      name: "read_attached_document",
+      description:
+        "Read the full extracted text of a document the user attached to THIS chat (.pdf/.docx/.txt/.md) — omit attachmentId if only one is attached",
+      parametersSchema: obj({ attachmentId: { type: "string" }, filename: { type: "string" } }),
+      requiresLocalBrain: false, // user explicitly uploaded it into this chat — any brain may read it
+      requiresApproval: false,
+      enabled: hasAttachments,
+      describeCall: (a) => `Reading attached ${base(a.filename ?? a.attachmentId)}…`,
+      run: async (c, ctx) => {
+        const att = attachments!.resolve(ctx?.sessionId, {
+          attachmentId: c.args.attachmentId ? String(c.args.attachmentId) : undefined,
+          filename: c.args.filename ? String(c.args.filename) : undefined,
+        });
+        if (!att) {
+          const names = attachments!.forSession(ctx?.sessionId).map((a) => a.filename);
+          return { ok: false, error: `Attachment not found — attached to this chat: ${names.join(", ") || "none"}` };
+        }
+        return attachments!.readAttachment(att);
+      },
+    },
+    {
+      name: "edit_attached_document",
+      description:
+        'Edit an attached .pdf/.docx/.txt/.md — writes a NEW file (edited-<name>) with a download card; the original is never mutated. You MUST pass the edits as args, e.g. {"replacements":[{"find":"old text","replace":"new text"}]} or {"appendParagraphs":["new paragraph"]}',
+      parametersSchema: obj(
+        {
+          attachmentId: { type: "string" },
+          filename: { type: "string" },
+          replacements: { type: "array" },
+          appendParagraphs: { type: "array" },
+        },
+        [],
+      ),
+      requiresLocalBrain: false,
+      requiresApproval: false, // writes a fresh file in workspace/outputs — original upload untouched
+      enabled: hasAttachments,
+      describeCall: (a) => {
+        const reps = Array.isArray(a.replacements) ? a.replacements.length : 0;
+        const app = Array.isArray(a.appendParagraphs) ? a.appendParagraphs.length : 0;
+        const bits = [reps && `${reps} replacement${reps === 1 ? "" : "s"}`, app && `${app} appended para${app === 1 ? "" : "s"}`]
+          .filter(Boolean)
+          .join(", ");
+        return `Edit attached ${base(a.filename ?? a.attachmentId)}${bits ? ` — ${bits}` : ""}`;
+      },
+      run: async (c, ctx) => {
+        const att = attachments!.resolve(ctx?.sessionId, {
+          attachmentId: c.args.attachmentId ? String(c.args.attachmentId) : undefined,
+          filename: c.args.filename ? String(c.args.filename) : undefined,
+        });
+        if (!att) {
+          const names = attachments!.forSession(ctx?.sessionId).map((a) => a.filename);
+          return { ok: false, error: `Attachment not found — attached to this chat: ${names.join(", ") || "none"}` };
+        }
+        return attachments!.editAttachment(att, {
+          replacements: Array.isArray(c.args.replacements)
+            ? (c.args.replacements as Array<{ find: string; replace: string }>)
+            : [],
+          appendParagraphs: Array.isArray(c.args.appendParagraphs)
+            ? (c.args.appendParagraphs as unknown[]).map(String)
+            : [],
+        });
+      },
     },
   ];
 }

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
+import fastifyMultipart from "@fastify/multipart";
 import fs from "node:fs";
 import { CLOUD_SERVICES, ConfigStore, type AppConfig, type ModelSettings, type ProviderId } from "./config.js";
 import { compactNow, estimateTokens, needsCompaction, prepareContext } from "./context.js";
@@ -16,6 +17,7 @@ import { detectHardware, memoryStats, type HardwareSpecs } from "./hardware.js";
 import { getModelById, MODEL_REGISTRY } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath } from "./openPath.js";
+import { AttachmentStore, MAX_UPLOAD_BYTES, type FileCard } from "./attachments.js";
 import { expandHome, LocalMacTools } from "./connectors/localMac.js";
 import { WebBrowserTools } from "./connectors/webBrowser.js";
 import { McpClient } from "./connectors/mcp.js";
@@ -76,7 +78,15 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   };
 
   const app = Fastify({ logger: false });
+  await app.register(fastifyMultipart, { limits: { fileSize: MAX_UPLOAD_BYTES, files: 4 } });
   const modelsDirPath = (fileName: string) => path.join(modelsDir, fileName);
+
+  // ---- Chat attachments (.pdf/.docx/.txt/.md uploads → read/edit tools) -----
+  const attachments = new AttachmentStore({
+    uploads: () => path.join(workspace.dir, "uploads"),
+    outputs: () => path.join(workspace.dir, "outputs"),
+  });
+  attachments.rescan(); // restore upload index + text cache across restarts
 
   // ---- Custom / discovered .gguf models -------------------------------------
   /** Recursively find .gguf files under modelsDir (max depth 4). */
@@ -216,6 +226,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     web: webTools,
     macEnabled: () => config.get().connectors.localMac.enabled,
     webEnabled: webBrowserEnabled,
+    attachments,
   })) {
     registry.register(spec);
   }
@@ -227,9 +238,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
    * `registry`; per-turn ctx decides what a cloud brain may see, and whether
    * mutating calls pause on a human approval card.
    */
-  const toolsForTurn = (write?: (evt: CrewEvent) => void, runIdRef?: { id: string }) => {
+  const toolsForTurn = (write?: (evt: CrewEvent) => void, runIdRef?: { id: string }, sessionId?: string) => {
     const ctx = {
       localBrain: localBrainActive(),
+      sessionId,
       autoApprove: Boolean(config.get().connectors.localMac.autoApprove),
       requestApproval: write
         ? (req: { id: string; tool: string; summary: string; detail: Record<string, unknown> }) =>
@@ -1002,12 +1014,71 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   });
 
   /**
+   * Multipart upload of a document attached to the chat (.pdf/.docx/.txt/.md,
+   * ≤25 MB). The original lands in workspace/uploads; extracted text is cached
+   * for read_attached_document / edit_attached_document.
+   */
+  app.post("/api/chat/upload", async (req, reply) => {
+    const file = await req.file();
+    if (!file) {
+      reply.code(400);
+      return reply.send({ error: "no file in the multipart body" });
+    }
+    let buf: Buffer;
+    try {
+      buf = await file.toBuffer();
+    } catch {
+      reply.code(413);
+      return reply.send({ error: `File too large — max ${MAX_UPLOAD_BYTES / 1024 ** 2} MB` });
+    }
+    try {
+      const att = await attachments.save(buf, file.filename, file.mimetype);
+      return {
+        attachmentId: att.id,
+        filename: att.filename,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        pageCount: att.pageCount,
+        previewSnippet: att.previewSnippet,
+      };
+    } catch (e) {
+      reply.code(400);
+      return reply.send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  /** Serve a generated file (workspace/outputs) as a browser download. */
+  app.get<{ Params: { fileId: string } }>("/api/files/download/:fileId", async (req, reply) => {
+    const outDir = path.join(workspace.dir, "outputs");
+    const resolved = path.resolve(outDir, req.params.fileId);
+    if (!resolved.startsWith(path.resolve(outDir) + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      reply.code(404);
+      return reply.send({ error: "file not found" });
+    }
+    const name = path.basename(resolved);
+    const mime = name.endsWith(".pdf")
+      ? "application/pdf"
+      : name.endsWith(".docx")
+        ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        : "application/octet-stream";
+    reply.raw.writeHead(200, {
+      "content-type": mime,
+      "content-length": fs.statSync(resolved).size,
+      "content-disposition": `attachment; filename="${name.replace(/"/g, "")}"`,
+    });
+    fs.createReadStream(resolved).pipe(reply.raw);
+    return reply;
+  });
+
+  /**
    * Runs one lifecycle mode. The response itself is an SSE stream of
    * run-scoped events (run status, main-chat tokens, sub-agent events for
    * builder mode, run:done); durable artifacts (agent messages, task updates,
    * chat sessions, notes) go over the global /api/events bus.
    */
-  app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string } }>("/api/chat/stream", async (req, reply) => {
+  app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string; attachmentIds?: string[] } }>(
+    "/api/chat/stream",
+    async (req, reply) => {
     const prompt = req.body?.prompt?.trim();
     const mode: Mode = req.body?.mode === "qa" || req.body?.mode === "agent" || req.body?.mode === "builder" ? req.body.mode : "qa";
     if (!prompt) {
@@ -1032,6 +1103,11 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     }
     workspace.setMode(session.id, mode);
 
+    // Link uploaded documents to this session so the attachment tools unlock.
+    const attached = Array.isArray(req.body?.attachmentIds)
+      ? attachments.bindSession(req.body.attachmentIds, session.id)
+      : [];
+
     // Q&A stays task-free — it's just conversation.
     const task = mode === "qa" ? undefined : db.createTask(prompt.slice(0, 140));
     if (task) {
@@ -1040,9 +1116,14 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       if (running) emitEvent({ type: "task:updated", task: running });
     }
 
+    // Output-file cards produced during the run — attached to the next
+    // recorded assistant message so downloads persist in the chat JSON.
+    const pendingFiles: FileCard[] = [];
+
     const say = (agent: ChatAgent, content: string) => {
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
       const messageId = crypto.randomUUID();
+      const files = pendingFiles.length ? pendingFiles.splice(0) : undefined;
       emitEvent({ type: "agent:message", message: { ...msg, messageId, sessionId: session!.id } });
       workspace.appendMessage(session!.id, {
         id: messageId,
@@ -1051,6 +1132,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         content,
         ts: new Date().toISOString(),
         modelUsed: provider.modelName,
+        files,
       } satisfies SessionMessage);
     };
 
@@ -1059,6 +1141,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       role: "user",
       content: prompt,
       ts: new Date().toISOString(),
+      attachments: attached.length
+        ? attached.map((a) => ({ id: a.id, filename: a.filename, sizeBytes: a.sizeBytes, mimeType: a.mimeType }))
+        : undefined,
     });
 
     reply.raw.writeHead(200, SSE_HEADERS);
@@ -1068,6 +1153,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     const runIdRef = { id: "" };
     const write = (evt: CrewEvent) => {
       if (evt.runId) runIdRef.id = evt.runId;
+      if (evt.type === "file_ready") pendingFiles.push(evt.file);
       if (evt.type === "run:done") pendingDone = evt;
       else reply.raw.write(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
     };
@@ -1087,7 +1173,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         mode,
         history: ctx.messages,
         contextNote: ctx.contextNote,
-        tools: toolsForTurn(write, runIdRef),
+        attachments: attachments.forSession(session.id).map((a) => ({
+          id: a.id,
+          filename: a.filename,
+          sizeBytes: a.sizeBytes,
+          pageCount: a.pageCount,
+        })),
+        tools: toolsForTurn(write, runIdRef, session.id),
         web: webBrowserEnabled()
           ? {
               scrape: (url) => webTools.scrapeWebpage({ url }),

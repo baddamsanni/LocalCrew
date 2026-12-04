@@ -104,6 +104,12 @@ export const api = {
 
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),
+
+  uploadFile: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return fetch("/api/chat/upload", { method: "POST", body: form }).then(json<import("./types").UploadedAttachment>);
+  },
 };
 
 /**
@@ -111,7 +117,7 @@ export const api = {
  * 3-agent orchestrator. `onEvent` fires per CrewEvent; resolves on stream end.
  */
 export async function streamChat(
-  body: { prompt: string; sessionId?: string; mode?: string },
+  body: { prompt: string; sessionId?: string; mode?: string; attachmentIds?: string[] },
   onEvent: (evt: CrewEvent) => void,
 ): Promise<void> {
   const res = await fetch("/api/chat/stream", {

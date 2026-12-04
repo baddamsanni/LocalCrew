@@ -37,6 +37,19 @@ export type CrewEvent =
       runId: string;
       preview: { kind: string; path?: string; backupPath?: string; beforeText?: string; afterText?: string; title?: string; content?: string };
     }
+  | {
+      type: "file_ready";
+      runId: string;
+      file: {
+        fileId: string;
+        filename: string;
+        sizeBytes: number;
+        downloadUrl: string;
+        diffSummary?: string;
+        beforeText?: string;
+        afterText?: string;
+      };
+    }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
 export interface Subtask {
@@ -99,6 +112,8 @@ export interface RunChatOptions {
     search?(query: string): Promise<ToolResult>;
     quote?(symbol: string): Promise<ToolResult>;
   };
+  /** Documents the user attached to this chat turn (from /api/chat/upload). */
+  attachments?: Array<{ id: string; filename: string; sizeBytes: number; pageCount?: number }>;
   provider: LLMProvider;
   emit: (evt: CrewEvent) => void;
   /** Persist a finished main-chat message (session file + DB + global bus). */
@@ -318,6 +333,19 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   // model answers from data even if it never emits a <<tool:…>> marker.
   let promptText = opts.prompt;
 
+  // ---- Attached documents -------------------------------------------------
+  // Pin the attachment list inside the user turn so the model knows exactly
+  // which ids to pass read_attached_document / edit_attached_document.
+  if (opts.attachments?.length) {
+    const list = opts.attachments
+      .map((a) => `- "${a.filename}" (id: ${a.id}${a.pageCount ? `, ${a.pageCount} pages` : ""}, ${a.sizeBytes} bytes)`)
+      .join("\n");
+    promptText +=
+      "\n\n[Documents attached to this chat:\n" + list +
+      "\nUse read_attached_document to read them and edit_attached_document to produce an edited copy — " +
+      "the edit tool creates a downloadable file card for the user.]";
+  }
+
   // ---- Web URL prefetch router --------------------------------------------
   // URLs in the prompt get scraped in Node BEFORE the turn — the model gets
   // real page markdown even if it never emits a <<tool:…>> marker.
@@ -444,6 +472,26 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       "Web Browser connector in Connectors — do not invent figures, prices or dates.";
   const sys = (p: string) => `${p}\n\nCurrent date: ${today}.\n${liveRule}${opts.contextNote ? `\n\n${opts.contextNote}` : ""}`;
 
+  // Marker prefixes — ours plus Gemma 4's native control tokens. The tail is
+  // withheld by the longest prefix so neither can leak split across chunks.
+  const MARKS = ["<<tool:", "<|tool_call", "<tool_call|", "<|channel", "<channel|", "<|turn", "<turn|", "<|think", "<think|"];
+  const MARK_LEN = Math.max(...MARKS.map((m) => m.length));
+  const firstMark = (s: string, from: number) => {
+    let idx = -1;
+    for (const m of MARKS) {
+      const i = s.indexOf(m, from);
+      if (i !== -1 && (idx === -1 || i < idx)) idx = i;
+    }
+    return idx;
+  };
+  /** Flush the withheld tail minus any truncated marker prefix + channels. */
+  const cleanTail = (s: string) => {
+    let tail = stripToolMarkers(s);
+    const cut = firstMark(tail, 0);
+    if (cut !== -1) tail = tail.slice(0, cut);
+    return tail;
+  };
+
   /** One visible main-chat turn (qa/agent) — streams tokens. */
   const visibleTurn = async (
     agent: Exclude<ChatAgent, "system">,
@@ -453,22 +501,30 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   ): Promise<string> => {
     emit({ type: "agent:status", runId, agent, status: "thinking" });
     let acc = "";
+    let flushed = 0;
     let streamed = false;
     const text = await provider.generateTurn({
       systemPrompt: sys(systemPrompt),
       messages,
       maxTokens,
       onToken: (t) => {
-        if (!streamed) {
-          streamed = true;
-          emit({ type: "agent:status", runId, agent, status: "writing" });
-        }
         acc += t;
-        emit({ type: "agent:token", runId, agent, text: t });
+        const markIdx = firstMark(acc, flushed);
+        const safeEnd = markIdx === -1 ? Math.max(flushed, acc.length - MARK_LEN) : markIdx;
+        if (safeEnd > flushed) {
+          if (!streamed) {
+            streamed = true;
+            emit({ type: "agent:status", runId, agent, status: "writing" });
+          }
+          emit({ type: "agent:token", runId, agent, text: acc.slice(flushed, safeEnd) });
+          flushed = safeEnd;
+        }
       },
     });
+    const tail = cleanTail(acc.slice(flushed));
+    if (tail) emit({ type: "agent:token", runId, agent, text: tail });
     emit({ type: "agent:status", runId, agent, status: "done" });
-    const out = acc || text;
+    const out = stripToolMarkers(acc || text);
     recordMessage(agent, out);
     return out;
   };
@@ -487,6 +543,10 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         return `Reading ${base(a.path)}…`;
       case "edit_word_doc":
         return `Editing ${base(a.path)}…`;
+      case "read_attached_document":
+        return `Reading attached ${base(a.filename ?? a.attachmentId)}…`;
+      case "edit_attached_document":
+        return `Editing attached ${base(a.filename ?? a.attachmentId)}…`;
       case "send_file_to_telegram":
         return `Sending ${base(a.path)} to Telegram…`;
       case "get_system_ram_and_top_apps":
@@ -511,7 +571,6 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
    * rest of that round stays hidden; real tool results are fed back until
    * the model answers cleanly (≤4 rounds).
    */
-  const MARK = "<<tool:";
   const toolTurn = async (
     agent: Exclude<ChatAgent, "system">,
     systemPrompt: string,
@@ -533,9 +592,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         maxTokens,
         onToken: (t) => {
           raw += t;
-          const markIdx = raw.indexOf(MARK, flushed);
+          const markIdx = firstMark(raw, flushed);
           // Emit up to the marker (or to len-MARK so a split marker stays held).
-          const safeEnd = markIdx === -1 ? Math.max(flushed, raw.length - MARK.length) : markIdx;
+          const safeEnd = markIdx === -1 ? Math.max(flushed, raw.length - MARK_LEN) : markIdx;
           if (safeEnd > flushed) {
             if (!wrote) {
               wrote = true;
@@ -554,11 +613,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       const calls = parseToolCalls(lastText);
       const visible = stripToolMarkers(lastText);
       if (calls.length === 0) {
-        // No complete marker this round — flush the withheld tail, cut at any
-        // truncated `<<tool:` prefix so a malformed marker can't leak.
-        let tail = raw.slice(flushed);
-        const cut = tail.indexOf(MARK);
-        if (cut !== -1) tail = tail.slice(0, cut);
+        // No complete marker this round — flush the withheld tail (control
+        // tokens/channel blocks stripped, truncated marker prefixes cut).
+        const tail = cleanTail(raw.slice(flushed));
         if (tail) {
           emit({ type: "agent:token", runId, agent, text: tail });
           streamedAny = true;
@@ -575,7 +632,9 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         emit({ type: "run:status", runId, label: toolLabel(call) });
         used.push(call.name);
         const r = await opts.tools!.execute(call);
+        if (!r.ok) console.error(`[tools] ${call.name} failed:`, r.error, "| args:", JSON.stringify(call.args).slice(0, 500));
         if (r.preview) emit({ type: "preview", runId, preview: r.preview });
+        if (r.fileReady) emit({ type: "file_ready", runId, file: r.fileReady });
         results.push(`<tool_result name="${call.name}">${r.ok ? r.result : `ERROR: ${r.error}`}</tool_result>`);
       }
       msgs.push({ role: "user", content: `Tool results:\n${results.join("\n")}\n\nNow answer the user using this real data — or call another tool.` });
