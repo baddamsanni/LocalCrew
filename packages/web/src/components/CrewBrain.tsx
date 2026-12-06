@@ -84,6 +84,8 @@ function ModelParams(props: {
   /** Model is the currently loaded local GGUF. */
   loaded: boolean;
   settings: ModelSettings | undefined;
+  /** Native trained context — values above this are clamped by the engine. */
+  trainContextSize?: number;
   onSave: (patch: ModelSettings) => void;
   onReload: () => void;
 }) {
@@ -102,13 +104,23 @@ function ModelParams(props: {
       <Slider
         label="Context window"
         value={`${fmtCtx(d.contextSize)} tokens`}
-        hint={`~${kvGb} GB KV cache`}
+        hint={
+          props.trainContextSize && d.contextSize > props.trainContextSize
+            ? `Exceeds trained ${fmtCtx(props.trainContextSize)} — clamped at runtime`
+            : `~${kvGb} GB KV cache`
+        }
         min={0}
         max={CTX_STEPS.length - 1}
         step={1}
         raw={ctxStepIndex(d.contextSize)}
         onChange={(i) => setD({ ...d, contextSize: CTX_STEPS[i] })}
       />
+      {props.trainContextSize && d.contextSize > props.trainContextSize && (
+        <p className="px-1 pb-1 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+          This model was trained at {fmtCtx(props.trainContextSize)} tokens — larger windows extrapolate
+          and degrade recall. The engine clamps to {fmtCtx(props.trainContextSize)}.
+        </p>
+      )}
       <Slider
         label="Max response tokens"
         value={`${d.maxTokens}`}
@@ -272,6 +284,7 @@ export function CrewBrain(props: Props) {
             modelId={card.id}
             loaded={loaded}
             settings={props.modelSettings[card.id]}
+            trainContextSize={card.trainContextSize}
             onSave={(patch) => props.onSaveModelSettings(card.id, patch)}
             onReload={() => props.onReloadModel(card.id)}
           />

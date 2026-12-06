@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { expandHome, LocalMacTools, parseToolCalls, stripToolMarkers } from "../src/connectors/localMac.js";
+import { expandHome, LocalMacTools, normalizeReplacements, parseToolCalls, stripToolMarkers } from "../src/connectors/localMac.js";
 
 let dir: string;
 let allowed: string;
@@ -114,6 +114,12 @@ describe("tool markers", () => {
     expect(parseToolCalls(text)).toEqual([{ name: "read_local_file", args: { path: "~/a.txt" } }]);
     expect(stripToolMarkers(text)).toBe("x  y");
   });
+
+  it("strips the }\">> terminator variant small models emit", () => {
+    const text = 'answer <<tool:list_or_count_files {"directory":"/tmp"}">> done';
+    expect(parseToolCalls(text)).toEqual([{ name: "list_or_count_files", args: { directory: "/tmp" } }]);
+    expect(stripToolMarkers(text)).toBe("answer  done");
+  });
 });
 
 describe("LocalMacTools — .docx tools", () => {
@@ -215,6 +221,50 @@ describe("LocalMacTools — .docx tools", () => {
     const r = await docTools.execute({ name: "read_word_doc", args: { path: docxPath } });
     expect(r.ok).toBe(false);
     expect(r.error).toContain("local GGUF");
+  });
+
+  it("normalizes alias replacement keys (old/new, old_text/new_text)", async () => {
+    expect(normalizeReplacements([{ old: "Hello", new: "Hi" }])).toEqual([{ find: "Hello", replace: "Hi" }]);
+    expect(normalizeReplacements([{ old_text: "A", new_text: "B" }])).toEqual([{ find: "A", replace: "B" }]);
+    expect(normalizeReplacements([{ search: "A", replace: "B" }])).toEqual([{ find: "A", replace: "B" }]);
+    expect(normalizeReplacements([{ find: "A", to: "B" }])).toEqual([{ find: "A", replace: "B" }]);
+    expect(normalizeReplacements(["junk", null, { replace: "B" }])).toEqual([]);
+
+    const r = await docTools.execute({
+      name: "edit_word_doc",
+      args: { path: docxPath, replacements: [{ old: "Second paragraph", new: "Final paragraph" }] },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("1 replacement");
+  });
+
+  it("fails loudly on zero-match replacements — no file_ready, file untouched", async () => {
+    const before = fs.readFileSync(docxPath);
+    const r = await docTools.execute({
+      name: "edit_word_doc",
+      args: {
+        path: docxPath,
+        replacements: [{ find: "TEXT THAT DOES NOT EXIST", replace: "x" }],
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("No matching text found");
+    expect(r.fileReady).toBeUndefined();
+    // Byte-identical — nothing was written.
+    expect(fs.readFileSync(docxPath)).toEqual(before);
+  });
+
+  it("fails loudly when find === replace produces a byte-identical docXml", async () => {
+    const r = await docTools.execute({
+      name: "edit_word_doc",
+      args: {
+        path: docxPath,
+        replacements: [{ find: "Second paragraph", replace: "Second paragraph" }],
+      },
+    });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("No matching text found");
+    expect(r.fileReady).toBeUndefined();
   });
 });
 

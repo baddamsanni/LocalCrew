@@ -137,4 +137,36 @@ describe("AttachmentStore — editAttachment", () => {
     expect(res.ok).toBe(false);
     expect(res.error).toContain("Nothing to do");
   });
+
+  it("normalizes alias keys (old/new) like the docx path", async () => {
+    const att = await store.save(Buffer.from("alpha beta gamma"), "alias.txt", "text/plain");
+    const res = await store.editAttachment(att, {
+      replacements: [{ old: "beta", new: "BETA" } as { find: string; replace: string }],
+    });
+    expect(res.ok).toBe(true);
+    expect(fs.readFileSync(path.join(outputsDir, "edited-alias.txt"), "utf8")).toBe("alpha BETA gamma");
+  });
+
+  it("fails loudly on zero-match replacements — no file_ready emitted", async () => {
+    const att = await store.save(Buffer.from("alpha beta gamma"), "nomatch.txt", "text/plain");
+    const res = await store.editAttachment(att, {
+      replacements: [{ find: "NOT PRESENT", replace: "x" }],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("No matching text found");
+    expect(res.fileReady).toBeUndefined();
+    // No edited- file was produced.
+    expect(fs.existsSync(path.join(outputsDir, "edited-nomatch.txt"))).toBe(false);
+  });
+
+  it("fails loudly on a .docx zero-match edit", async () => {
+    const att = await store.save(await makeDocx(["Status: Draft"]), "nomatch.docx", "application/octet-stream");
+    const res = await store.editAttachment(att, {
+      replacements: [{ find: "NOT IN DOC", replace: "x" }],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("No matching text found");
+    expect(res.fileReady).toBeUndefined();
+    expect(fs.existsSync(path.join(outputsDir, "edited-nomatch.docx"))).toBe(false);
+  });
 });

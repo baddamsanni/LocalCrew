@@ -19,7 +19,7 @@ import { getModelById, MODEL_REGISTRY } from "./models.config.js";
 import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath, revealPath } from "./openPath.js";
 import { AttachmentStore, MAX_UPLOAD_BYTES, type FileCard } from "./attachments.js";
-import { expandHome, LocalMacTools } from "./connectors/localMac.js";
+import { expandHome, LocalMacTools, realResolvePath } from "./connectors/localMac.js";
 import { sendToLocalDevin } from "./connectors/devinBridge.js";
 import { SignedLinkStore } from "./links.js";
 import { registerMobileBridgeRoutes, TunnelManager, type MobileBridgeDeps } from "./mcpServer.js";
@@ -199,6 +199,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         downloading: downloader.isDownloading(e.id),
         active: activeId === e.id,
         custom: true,
+        // n_ctx_train is only known for the currently loaded GGUF.
+        trainContextSize: activeId === e.id ? engine.trainContextSize : undefined,
       } as (typeof cards)[number] & { custom: boolean });
     }
     return { selection: selectModels(input), cards };
@@ -311,7 +313,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return {
       execute: (call: { name: string; args: Record<string, unknown> }) => registry.execute(call, ctx),
       describeForPrompt: () => registry.describeForPrompt(ctx),
-      allowedDirs: () => macTools.allowedDirs(),
+      // Local-Mac prefetch router keys off allowedDirs — only expose it while
+      // the local brain is active so cloud brains never fire phantom scans.
+      allowedDirs: ctx.localBrain ? () => macTools.allowedDirs() : undefined,
     };
   };
 
@@ -674,6 +678,21 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       source: "custom" as const,
     };
     config.update({ customModels: [...existing.filter((c) => path.resolve(c.path) !== resolved && c.id !== entry.id), entry] });
+
+    // Re-key migration: the same file may already exist as an auto-discovered
+    // `local-<hash>` id — carry its modelSettings + active pointer over so
+    // registering a .gguf never orphans per-model gear settings.
+    const autoId = `local-${crypto.createHash("sha1").update(resolved).digest("hex").slice(0, 10)}`;
+    if (autoId !== entry.id) {
+      const settings = config.get().modelSettings ?? {};
+      if (settings[autoId] && !settings[entry.id]) {
+        const { [autoId]: migrated, ...rest } = settings;
+        config.update({ modelSettings: { ...rest, [entry.id]: migrated } });
+      }
+      if (db.getActiveModel()?.id === autoId) db.setActiveModel(entry.id);
+      db.removeModel(autoId);
+    }
+
     db.markModelInstalled(entry.id, resolved, stat.size);
     emitProviders();
     return entry;
@@ -739,7 +758,19 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     }
     const cur = config.get().modelSettings ?? {};
     config.update({ modelSettings: { ...cur, [b.modelId]: { ...cur[b.modelId], ...patch } } });
-    return { ok: true, settings: config.get().modelSettings[b.modelId] };
+    // Warn (don't reject) when the user picks a context above the model's
+    // trained window — the engine clamps at runtime, but they should know.
+    const def = getModelById(b.modelId);
+    const trainCtx =
+      def?.trainContextSize ??
+      (providers.activeId() === "local" && engine.activeModelPath && b.modelId === db.getActiveModel()?.id
+        ? engine.trainContextSize
+        : undefined);
+    const warning =
+      patch.contextSize !== undefined && trainCtx !== undefined && patch.contextSize > trainCtx
+        ? `Context ${patch.contextSize} exceeds this model's trained window (${trainCtx}) — it will be clamped to ${trainCtx} and quality may degrade beyond that.`
+        : undefined;
+    return { ok: true, settings: config.get().modelSettings[b.modelId], ...(warning ? { warning } : {}) };
   });
 
   // ---- Live context meter --------------------------------------------------
@@ -749,7 +780,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     if (!session) return undefined;
     const key = providers.activeId() === "local" ? db.getActiveModel()?.id : config.get().openrouter.model;
     const s = (key ? config.get().modelSettings?.[key] : undefined) ?? {};
-    const contextSize = s.contextSize ?? defaultContextSize();
+    // Effective context = min(configured, model's trained context) — same
+    // clamp the engine applies, so the meter never over-promises.
+    const trainCtx =
+      providers.activeId() === "local"
+        ? (engine.trainContextSize ?? getModelById(key ?? "")?.trainContextSize ?? 131072)
+        : undefined;
+    const contextSize = trainCtx ? Math.min(s.contextSize ?? defaultContextSize(), trainCtx) : (s.contextSize ?? defaultContextSize());
     const msgs = session.messages.filter((m) => m.kind !== "note");
     const summaryTokens = session.rollingSummary ? Math.ceil(session.rollingSummary.text.length / 4) : 0;
     const historyTokens = needsCompaction(msgs)
@@ -1182,6 +1219,10 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   app.post<{ Body: { path?: string } }>("/api/system/open", async (req, reply) => {
     const target = req.body?.path ? expandHome(String(req.body.path)) : "";
     if (!target || !fs.existsSync(target)) return reply.code(404).send({ error: "file not found" });
+    // isAllowed realpaths both sides — symlinks/`..` can't escape the allowlist.
+    if (!macTools.isAllowed(target)) {
+      return reply.code(403).send({ error: "Path is outside the approved folders" });
+    }
     openPath(target);
     return { ok: true };
   });
@@ -1189,6 +1230,11 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   app.post<{ Body: { path?: string; backup?: string } }>("/api/docx/restore", async (req, reply) => {
     const target = req.body?.path ? path.resolve(expandHome(String(req.body.path))) : "";
     if (!target) return reply.code(400).send({ error: "path is required" });
+    // The restore TARGET is an arbitrary-path write — it must live inside the
+    // approved folders, same boundary as every other local-file endpoint.
+    if (!macTools.isAllowed(target)) {
+      return reply.code(403).send({ error: "Path is outside the approved folders" });
+    }
     const backupsDir = path.join(workspace.dir, "backups");
     let backup = req.body?.backup ? expandHome(String(req.body.backup)) : "";
     if (!backup) {
@@ -1203,9 +1249,11 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       if (!match) return reply.code(404).send({ error: "no backup found for this file" });
       backup = path.join(backupsDir, match);
     }
-    // Refuse to reach outside workspace/backups for the source file.
-    const resolvedBackup = path.resolve(backup);
-    if (!resolvedBackup.startsWith(backupsDir + path.sep)) {
+    // Refuse to reach outside workspace/backups for the source file —
+    // realpath'd so a symlink planted inside backups/ can't escape either.
+    const resolvedBackup = realResolvePath(backup);
+    const realBackupsDir = realResolvePath(backupsDir);
+    if (resolvedBackup !== realBackupsDir && !resolvedBackup.startsWith(realBackupsDir + path.sep)) {
       return reply.code(403).send({ error: "backup must live inside workspace/backups" });
     }
     if (!fs.existsSync(resolvedBackup)) return reply.code(404).send({ error: "backup file not found" });
@@ -1539,7 +1587,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         });
       }
 
-      if (pendingDone && !dead()) reply.raw.write(`data: ${JSON.stringify(pendingDone)}\n\n`);
+      if (pendingDone && !dead()) {
+        reply.raw.write(`event: ${pendingDone.type}\ndata: ${JSON.stringify(pendingDone)}\n\n`);
+      }
       if (task) {
         const finalStatus = result.outcome === "completed" ? "done" : result.outcome === "clarify" ? "waiting" : "failed";
         const updated = db.updateTaskStatus(task.id, finalStatus);

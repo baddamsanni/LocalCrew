@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PDFParse } from "pdf-parse";
-import type { ToolResult } from "./connectors/localMac.js";
+import { normalizeReplacements, type ToolResult } from "./connectors/localMac.js";
 
 const escXml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -255,9 +255,9 @@ export class AttachmentStore {
    */
   async editAttachment(
     att: Attachment,
-    args: { replacements?: Array<{ find: string; replace: string }>; appendParagraphs?: string[] },
+    args: { replacements?: unknown; appendParagraphs?: string[] },
   ): Promise<ToolResult> {
-    const replacements = args.replacements ?? [];
+    const replacements = normalizeReplacements(args.replacements);
     const appends = args.appendParagraphs ?? [];
     if (!replacements.length && !appends.length) {
       return {
@@ -285,8 +285,9 @@ export class AttachmentStore {
         let docXml = await file.async("string");
         beforeText = paragraphTexts(docXml).join("\n");
 
+        let appliedCount = 0;
+        const docXmlBefore = docXml;
         for (const r of replacements) {
-          if (typeof r?.find !== "string" || !r.find) continue;
           const findEsc = escXml(r.find);
           let count = 0;
           docXml = docXml.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full, inner: string) => {
@@ -313,7 +314,14 @@ export class AttachmentStore {
               });
             });
           }
+          appliedCount += count;
           summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
+        }
+        if (replacements.length > 0 && (appliedCount === 0 || docXml === docXmlBefore) && !appends.length) {
+          return {
+            ok: false,
+            error: `No matching text found in ${att.filename} — none of the ${replacements.length} replacement(s) applied; file was not modified. Check the exact wording (whitespace/case) and retry.`,
+          };
         }
         if (appends.length) {
           const paras = appends
@@ -330,11 +338,18 @@ export class AttachmentStore {
         // .pdf / .txt / .md — apply edits to the extracted text, then emit a
         // clean revised document (pdf-lib rebuild for .pdf).
         let revised = att.text;
+        let textApplied = 0;
         for (const r of replacements) {
-          if (typeof r?.find !== "string" || !r.find) continue;
           const count = revised.split(r.find).length - 1;
           revised = revised.split(r.find).join(r.replace ?? "");
+          textApplied += count;
           summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
+        }
+        if (replacements.length > 0 && (textApplied === 0 || revised === att.text) && !appends.length) {
+          return {
+            ok: false,
+            error: `No matching text found in ${att.filename} — none of the ${replacements.length} replacement(s) applied; file was not modified. Check the exact wording (whitespace/case) and retry.`,
+          };
         }
         if (appends.length) {
           revised = `${revised.trimEnd()}\n\n${appends.join("\n\n")}\n`;

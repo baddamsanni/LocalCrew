@@ -241,11 +241,21 @@ export function builtinSpecs(deps: {
     {
       name: "edit_word_doc",
       description:
-        "Edit a .docx in place (timestamped backup in workspace/backups first): replacements, appended paragraphs, optional save-as",
+        "Edit a .docx in place (timestamped backup in workspace/backups first): replacements, appended paragraphs, optional save-as. Each replacement is {\"find\": \"exact old text\", \"replace\": \"new text\"} — the find string must match the document text exactly.",
       parametersSchema: obj(
         {
           path: { type: "string" },
-          replacements: { type: "array" },
+          replacements: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                find: { type: "string", description: "Exact text currently in the document" },
+                replace: { type: "string", description: "Replacement text (empty string deletes)" },
+              },
+              required: ["find", "replace"],
+            },
+          },
           appendParagraphs: { type: "array" },
           saveAsNewFile: { type: "string" },
         },
@@ -265,9 +275,7 @@ export function builtinSpecs(deps: {
       run: (c) =>
         mac.editWordDoc({
           path: String(c.args.path ?? ""),
-          replacements: Array.isArray(c.args.replacements)
-            ? (c.args.replacements as Array<{ find: string; replace: string }>)
-            : [],
+          replacements: c.args.replacements,
           appendParagraphs: Array.isArray(c.args.appendParagraphs)
             ? (c.args.appendParagraphs as unknown[]).map(String)
             : [],
@@ -374,7 +382,17 @@ export function builtinSpecs(deps: {
         {
           attachmentId: { type: "string" },
           filename: { type: "string" },
-          replacements: { type: "array" },
+          replacements: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                find: { type: "string", description: "Exact text currently in the document" },
+                replace: { type: "string", description: "Replacement text (empty string deletes)" },
+              },
+              required: ["find", "replace"],
+            },
+          },
           appendParagraphs: { type: "array" },
         },
         [],
@@ -400,9 +418,7 @@ export function builtinSpecs(deps: {
           return { ok: false, error: `Attachment not found — attached to this chat: ${names.join(", ") || "none"}` };
         }
         return attachments!.editAttachment(att, {
-          replacements: Array.isArray(c.args.replacements)
-            ? (c.args.replacements as Array<{ find: string; replace: string }>)
-            : [],
+          replacements: c.args.replacements,
           appendParagraphs: Array.isArray(c.args.appendParagraphs)
             ? (c.args.appendParagraphs as unknown[]).map(String)
             : [],

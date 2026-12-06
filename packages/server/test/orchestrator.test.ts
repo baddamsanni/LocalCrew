@@ -539,3 +539,143 @@ describe("runChat — live token streaming in the tool loop", () => {
     expect(joined).not.toContain("<<");
   });
 });
+
+describe("runChat — QA fix regressions", () => {
+  class PlainProvider implements LLMProvider {
+    id = "local" as const;
+    label = "P";
+    modelName = "p";
+    isReady = () => true;
+    readyHint = () => undefined;
+    callsSeen: TurnOptions[] = [];
+    constructor(private reply = "answer") {}
+    async generateTurn(opts: TurnOptions): Promise<string> {
+      this.callsSeen.push(opts);
+      return this.reply;
+    }
+  }
+
+  it("F3: no Local Mac prefetch when tools lack allowedDirs (cloud brain)", async () => {
+    // Cloud brains get {execute, describeForPrompt} with NO allowedDirs —
+    // file/system prefetch must not fire phantom scans.
+    const calls: string[] = [];
+    const cloudTools = {
+      execute: async (c: { name: string; args: Record<string, unknown> }) => {
+        calls.push(c.name);
+        return { ok: true, result: "x" };
+      },
+      describeForPrompt: () => "",
+    };
+    const events: CrewEvent[] = [];
+    const provider = new PlainProvider();
+    await runChat({
+      sessionId: "s1",
+      prompt: "find my resume on the desktop",
+      mode: "qa",
+      history: [],
+      provider,
+      tools: cloudTools,
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    expect(calls).toEqual([]); // prefetch never executed a local tool
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("Scanning"))).toBe(false);
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toBe("find my resume on the desktop"); // raw prompt, no injected block
+  });
+
+  it("F11: system-stats query wins over file scan ('check my mac's ram')", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { LocalMacTools } = await import("../src/connectors/localMac.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lc-order-"));
+    const tools = new LocalMacTools({ allowedPaths: () => [dir], isLocalBrain: () => true });
+    const provider = new PlainProvider();
+    const events: CrewEvent[] = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "check my mac's ram usage",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    const userMsg = provider.callsSeen.at(-1)!.messages.at(-1)!.content;
+    expect(userMsg).toContain("system stats");
+    expect(userMsg).not.toContain("Approved folders"); // no folder scan injected
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("system memory"))).toBe(true);
+    expect(labels.some((l) => l.includes("Scanning"))).toBe(false);
+  });
+
+  it("F12: warns when attachments were provided but never read", async () => {
+    const provider = new PlainProvider("Here is your answer.");
+    const events: CrewEvent[] = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "summarize this",
+      mode: "qa",
+      history: [],
+      provider,
+      attachments: [{ id: "a1", filename: "report.pdf", sizeBytes: 100, pageCount: 1 }],
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("never read"))).toBe(true);
+    // Warning must precede run:done.
+    const warnIdx = events.findIndex((e) => e.type === "run:status" && (e as any).label?.includes("never read"));
+    const doneIdx = events.findIndex((e) => e.type === "run:done");
+    expect(warnIdx).toBeGreaterThan(-1);
+    expect(warnIdx).toBeLessThan(doneIdx);
+  });
+
+  it("F12: no warning when an attachment tool was used", async () => {
+    const provider = new (class implements LLMProvider {
+      id = "local" as const;
+      label = "P";
+      modelName = "p";
+      isReady = () => true;
+      readyHint = () => undefined;
+      calls = 0;
+      async generateTurn(o: TurnOptions): Promise<string> {
+        this.calls++;
+        if (o.messages.at(-1)?.content.includes("Tool results:")) return "Read it: fee is $150.";
+        return '<<tool:read_attached_document {"attachmentId":"a1"}>>';
+      }
+    })();
+    const tools = {
+      execute: async () => ({ ok: true, result: "file contents" }),
+      describeForPrompt: () => "",
+    };
+    const events: CrewEvent[] = [];
+    await runChat({
+      sessionId: "s1",
+      prompt: "what does it say",
+      mode: "qa",
+      history: [],
+      provider,
+      tools,
+      attachments: [{ id: "a1", filename: "report.pdf", sizeBytes: 100 }],
+      emit: (e) => events.push(e),
+      recordMessage: () => {},
+    });
+    const labels = events.filter((e) => e.type === "run:status").map((e) => (e as any).label);
+    expect(labels.some((l) => l.includes("never read"))).toBe(false);
+  });
+
+  it("F9: extractSearchTerm rejects stopwords and garbage fragments", async () => {
+    const { extractSearchTerm } = await import("../src/orchestrator/orchestrator.js");
+    expect(extractSearchTerm("find my resume")).toBe("resume");
+    expect(extractSearchTerm("find my the")).toBeUndefined();
+    expect(extractSearchTerm("find my and")).toBeUndefined();
+    expect(extractSearchTerm("find my nd")).toBeUndefined(); // 2-char fragment
+    expect(extractSearchTerm("find my files")).toBeUndefined();
+    expect(extractSearchTerm("locate my q3 report")).toBe("q3"); // short but has digit
+    expect(extractSearchTerm("search for my lease.pdf")).toBe("lease.pdf");
+  });
+});

@@ -30,6 +30,8 @@ export interface ModelCard {
   active: boolean;
   /** Auto-discovered or user-registered .gguf (not a built-in preset). */
   custom?: boolean;
+  /** Native trained context (n_ctx_train) — context above this extrapolates. */
+  trainContextSize?: number;
 }
 
 export interface ModelSelection {

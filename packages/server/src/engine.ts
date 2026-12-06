@@ -53,6 +53,16 @@ export class Engine {
   }
 
   /**
+   * The loaded model's native trained context (n_ctx_train). Requests above
+   * this extrapolate position embeddings — recall degrades and KV memory
+   * balloons (observed: 5.7 GB → 10 GB at 264K on Gemma 4 12B).
+   */
+  get trainContextSize(): number | undefined {
+    const n = this.model?.trainContextSize;
+    return typeof n === "number" && n > 0 ? n : undefined;
+  }
+
+  /**
    * Loads a .gguf model, unloading any previously loaded one first.
    * The first call may download llama.cpp binaries (~platform specific).
    */
@@ -116,7 +126,10 @@ export class Engine {
     if (!this.llama || !this.model) throw new Error("No model loaded");
     const { LlamaChatSession } = await import("node-llama-cpp");
 
-    const contextSize = opts.contextSize ?? defaultContextSize();
+    // Clamp to the model's trained context — never extrapolate past
+    // n_ctx_train (default 128K when metadata is unavailable).
+    const requested = opts.contextSize ?? defaultContextSize();
+    const contextSize = Math.min(requested, this.trainContextSize ?? 131072);
     // Sliding-window guard: never send a transcript that would trigger
     // llama.cpp's context-shift compression — drop oldest turns first.
     const budgetTokens = Math.floor((contextSize * (opts.compactAt ?? 80)) / 100);

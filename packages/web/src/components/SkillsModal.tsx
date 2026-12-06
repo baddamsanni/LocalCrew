@@ -60,6 +60,15 @@ export function SkillsModal({ open, onClose, skills, onSkillsChanged, onRun, ini
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialSkillId, skills]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const pick = (s: Skill) => {

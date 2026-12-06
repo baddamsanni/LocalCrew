@@ -268,15 +268,31 @@ function mentionedDir(prompt: string, allowedDirs: string[]): string | undefined
   });
 }
 
+/** Words that are never useful file-search terms. */
+const SEARCH_STOPWORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "have", "has", "are", "was", "were",
+  "will", "would", "can", "could", "should", "about", "into", "over", "after", "before",
+  "between", "your", "you", "our", "out", "all", "any", "some", "not", "but", "its", "his",
+  "her", "their", "them", "they", "she", "him", "who", "what", "when", "where", "which",
+  "how", "why", "there", "here", "then", "than", "too", "very", "just", "also", "only",
+  "file", "files", "folder", "folders", "directory", "directories", "document", "documents",
+  "everything", "anything", "something", "nothing", "it", "me", "my", "mine", "please",
+]);
+
 /** "find my resume" / "where's report.pdf" → "resume" / "report.pdf". */
-function extractSearchTerm(prompt: string): string | undefined {
+export function extractSearchTerm(prompt: string): string | undefined {
   const m = prompt.match(
     /(?:find|locate|search\s+for|look\s+for|where'?s|where\s+is|fetch|get\s+me)\s+(?:my|the|a|an|me|that)?\s*([\w.\-]{2,40})/i,
   );
   const term = m?.[1];
-  return term && !/^(files?|folders?|director|all|everything|anything|something|it|them)$/i.test(term)
-    ? term
-    : undefined;
+  if (!term) return undefined;
+  const lower = term.toLowerCase();
+  // Reject stopwords, pure noise, and tiny fragments ("nd", "the") — but keep
+  // short real names that carry a digit or extension ("q3", "v2", "a.md").
+  if (SEARCH_STOPWORDS.has(lower)) return undefined;
+  if (term.length < 3 && !/[\d.]/.test(term)) return undefined;
+  if (!/[a-z]/i.test(term)) return undefined;
+  return term;
 }
 
 /** Extract and parse the first JSON object in model output. */
@@ -330,8 +346,28 @@ function fallbackPlan(prompt: string): PlanOutput {
  */
 export async function runChat(opts: RunChatOptions): Promise<RunResult> {
   const runId = opts.runId ?? crypto.randomUUID();
-  const { provider, emit, recordMessage, sessionId, mode } = opts;
+  const { provider, recordMessage, sessionId, mode } = opts;
   const artifacts: SubagentArtifact[] = [];
+
+  // Run-scoped tool tracker — used to warn when attachments went unread.
+  const runToolsUsed = new Set<string>();
+  const rawEmit = opts.emit;
+  let doneWarned = false;
+  const emit = (evt: Parameters<typeof rawEmit>[0]) => {
+    if (evt.type === "run:done" && !doneWarned) {
+      doneWarned = true;
+      const attCount = opts.attachments?.length ?? 0;
+      const attTools = ["read_attached_document", "edit_attached_document"];
+      if (attCount > 0 && !attTools.some((t) => runToolsUsed.has(t))) {
+        rawEmit({
+          type: "run:status",
+          runId,
+          label: `Note: ${attCount} attachment${attCount === 1 ? "" : "s"} were provided but never read — the answer may not reflect them.`,
+        });
+      }
+    }
+    rawEmit(evt);
+  };
 
   const result: RunResult = { outcome: "error", title: "Untitled task", tags: [], artifacts };
 
@@ -438,7 +474,17 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       "date or number — not even approximately.]";
   }
 
-  if (opts.tools?.allowedDirs && isLocalFileQuery(opts.prompt)) {
+  // System-stats questions are checked BEFORE file queries — "check my mac's
+  // ram" contains "my mac" and would otherwise trigger a folder scan instead.
+  if (opts.tools?.allowedDirs && isSystemQuery(opts.prompt)) {
+    emit({ type: "run:status", runId, label: "Reading system memory & top apps…" });
+    const stats = await opts.tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 10 } });
+    promptText =
+      `${opts.prompt}\n\n[Local Mac Connector is ACTIVE — real system stats below. ` +
+      `Answer with this actual RAM breakdown and top-apps list — never say you lack access to system info.]\n` +
+      `${stats.ok ? stats.result : `(stats failed: ${stats.error})`}`;
+    emit({ type: "run:status", runId, label: "Used Local Mac: read system stats" });
+  } else if (opts.tools?.allowedDirs && isLocalFileQuery(opts.prompt)) {
     const allowed = opts.tools.allowedDirs();
     const lines = [
       "[Local Mac Connector is ACTIVE — real filesystem results are below. " +
@@ -461,14 +507,6 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     }
     emit({ type: "run:status", runId, label: "Used Local Mac: scanned approved folders" });
     promptText = `${opts.prompt}\n\n${lines.join("\n")}`;
-  } else if (opts.tools?.allowedDirs && isSystemQuery(opts.prompt)) {
-    emit({ type: "run:status", runId, label: "Reading system memory & top apps…" });
-    const stats = await opts.tools.execute({ name: "get_system_ram_and_top_apps", args: { limit: 10 } });
-    promptText =
-      `${opts.prompt}\n\n[Local Mac Connector is ACTIVE — real system stats below. ` +
-      `Answer with this actual RAM breakdown and top-apps list — never say you lack access to system info.]\n` +
-      (stats.ok ? stats.result! : `(stats failed: ${stats.error})`);
-    emit({ type: "run:status", runId, label: "Used Local Mac: read system stats" });
   }
 
   /**
@@ -714,6 +752,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       for (const call of calls) {
         emit({ type: "run:status", runId, label: toolLabel(call), tool: call.name });
         used.push(call.name);
+        runToolsUsed.add(call.name);
         think(agent, `\n→ ${call.name}(${JSON.stringify(call.args).slice(0, 240)})\n`);
         const r = await opts.tools!.execute(call);
         if (!r.ok) console.error(`[tools] ${call.name} failed:`, r.error, "| args:", JSON.stringify(call.args).slice(0, 500));

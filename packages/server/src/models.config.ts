@@ -25,6 +25,8 @@ export interface ModelDefinition {
   sha256?: string;
   /** Minimum free system RAM (GB) required for this tier to be selectable. */
   minRamGb: number;
+  /** Native trained context (n_ctx_train) — values above this extrapolate. */
+  trainContextSize?: number;
   description: string;
 }
 
@@ -40,6 +42,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     fileName: "google_gemma-3-4b-it-Q4_K_M.gguf",
     url: "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_K_M.gguf",
     minRamGb: 4,
+    trainContextSize: 131072,
     description: "Fastest and lightest. Runs comfortably on machines under 16 GB RAM.",
   },
   {
@@ -51,6 +54,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     fileName: "google_gemma-4-E4B-it-Q4_K_M.gguf",
     url: "https://huggingface.co/bartowski/google_gemma-4-E4B-it-GGUF/resolve/main/google_gemma-4-E4B-it-Q4_K_M.gguf",
     minRamGb: 8,
+    trainContextSize: 131072,
     description: "Newer-generation instruct model. Runs on machines under 16 GB RAM.",
   },
   {
@@ -62,6 +66,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     fileName: "gemma-4-12b-it-Q4_K_M.gguf",
     url: "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
     minRamGb: 12,
+    trainContextSize: 131072,
     description: "Sweet spot for 16 GB machines — sharper tool-calling than E4B.",
   },
   {
@@ -73,6 +78,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     fileName: "google_gemma-4-26B-A4B-it-Q4_K_M.gguf",
     url: "https://huggingface.co/bartowski/google_gemma-4-26B-A4B-it-GGUF/resolve/main/google_gemma-4-26B-A4B-it-Q4_K_M.gguf",
     minRamGb: 20,
+    trainContextSize: 131072,
     description: "Mixture-of-experts — 26B quality at ~4B-class inference speed. Recommended on 24 GB+ machines.",
   },
   {
@@ -84,6 +90,7 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     fileName: "google_gemma-4-31B-it-Q4_K_M.gguf",
     url: "https://huggingface.co/bartowski/google_gemma-4-31B-it-GGUF/resolve/main/google_gemma-4-31B-it-Q4_K_M.gguf",
     minRamGb: 24,
+    trainContextSize: 131072,
     description: "Largest dense model — best raw quality on 32 GB+ machines.",
   },
 ];

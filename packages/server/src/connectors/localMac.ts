@@ -63,6 +63,47 @@ export function expandHome(p: string): string {
 }
 
 /**
+ * Resolve symlinks for the deepest existing ancestor — the target itself may
+ * not exist yet, but a symlinked parent dir must still resolve to its real
+ * location so `..`/symlink traversal can't escape the allowlist.
+ */
+export function realResolvePath(p: string): string {
+  let resolved = path.resolve(expandHome(p));
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync.native(resolved);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(resolved);
+      if (parent === resolved) return resolved; // filesystem root — give up
+      tail.push(path.basename(resolved));
+      resolved = parent;
+    }
+  }
+}
+
+/**
+ * Normalize model-supplied replacement entries. Small models drift on key
+ * names — accept find/replace plus common aliases (old/old_text/search →
+ * find; new/new_text → replace). Entries with no usable `find` are dropped.
+ */
+export function normalizeReplacements(
+  raw: unknown,
+): Array<{ find: string; replace: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ find: string; replace: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const find = r.find ?? r.old ?? r.old_text ?? r.search ?? r.from;
+    const replace = r.replace ?? r.new ?? r.new_text ?? r.to ?? "";
+    if (typeof find === "string" && find) out.push({ find, replace: String(replace ?? "") });
+  }
+  return out;
+}
+
+/**
  * Sandboxed file tools for the local agent. Every entry point enforces the
  * allowed-folders allowlist AND the local-brain gate — file access is only
  * legal while a local GGUF model is the active brain.
@@ -89,10 +130,14 @@ export class LocalMacTools {
     return [...new Set(dirs)];
   }
 
-  /** True when `p` resolves inside one of the approved folders. */
+  /** True when `p` resolves inside one of the approved folders. Both sides are
+   *  realpath'd so symlinks and `..` segments cannot smuggle a path outside. */
   isAllowed(p: string): boolean {
-    const resolved = path.resolve(expandHome(p));
-    return this.allowedDirs().some((dir) => resolved === dir || resolved.startsWith(dir + path.sep));
+    const resolved = realResolvePath(p);
+    return this.allowedDirs().some((dir) => {
+      const realDir = realResolvePath(dir);
+      return resolved === realDir || resolved.startsWith(realDir + path.sep);
+    });
   }
 
   private requireLocalBrain(): string | undefined {
@@ -346,7 +391,7 @@ export class LocalMacTools {
     saveAsNewFile,
   }: {
     path: string;
-    replacements?: Array<{ find: string; replace: string }>;
+    replacements?: unknown;
     appendParagraphs?: string[];
     saveAsNewFile?: boolean | string;
   }): Promise<ToolResult> {
@@ -354,7 +399,8 @@ export class LocalMacTools {
     if (err) return { ok: false, error: err };
     const resolved = path.resolve(expandHome(p));
     if (!resolved.toLowerCase().endsWith(".docx")) return { ok: false, error: `${resolved} is not a .docx file` };
-    if (!replacements.length && !appendParagraphs.length) {
+    const reps = normalizeReplacements(replacements);
+    if (!reps.length && !appendParagraphs.length) {
       return { ok: false, error: "Nothing to do — pass replacements[] and/or appendParagraphs[]" };
     }
 
@@ -379,8 +425,9 @@ export class LocalMacTools {
       const beforeText = paragraphTexts(docXml).join("\n");
 
       const summary: string[] = [];
-      for (const r of replacements) {
-        if (typeof r?.find !== "string" || !r.find) continue;
+      const docXmlBefore = docXml;
+      let appliedCount = 0;
+      for (const r of reps) {
         const findEsc = escXml(r.find);
         let count = 0;
 
@@ -411,7 +458,17 @@ export class LocalMacTools {
             });
           });
         }
+        appliedCount += count;
         summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
+      }
+
+      // Never report false success: replacements were requested but nothing
+      // matched and nothing was appended — the file would be byte-identical.
+      if (reps.length > 0 && (appliedCount === 0 || docXml === docXmlBefore) && !appendParagraphs.length) {
+        return {
+          ok: false,
+          error: `No matching text found in ${path.basename(resolved)} — none of the ${reps.length} replacement(s) applied; file was not modified. Check the exact wording (whitespace/case) and retry.`,
+        };
       }
 
       if (appendParagraphs.length) {
@@ -516,9 +573,7 @@ export class LocalMacTools {
         case "edit_word_doc":
           return await this.editWordDoc({
             path: String(call.args.path ?? ""),
-            replacements: Array.isArray(call.args.replacements)
-              ? (call.args.replacements as Array<{ find: string; replace: string }>)
-              : [],
+            replacements: call.args.replacements,
             appendParagraphs: Array.isArray(call.args.appendParagraphs)
               ? (call.args.appendParagraphs as unknown[]).map(String)
               : [],
@@ -557,7 +612,8 @@ export class LocalMacTools {
 // models fall back to native syntax despite the prompt contract. `::tool:`
 // catches the stripped-`<<` variant small models occasionally emit.
 const MARKER_HEAD_RE = /(?:<<|::)tool:(\w+)|<\|tool_call>call:(?:tool:)?(\w+)/g;
-const MARKER_END_RE = /^\s*(?:>>|<tool_call\|>|<\|tool_call\|>|<\/\|tool_call>)/;
+// `"?>>` also swallows the `}">>` variant small models emit after the JSON.
+const MARKER_END_RE = /^\s*(?:"?>>|<tool_call\|>|<\|tool_call\|>|<\/\|tool_call>)/;
 
 /** Slice a brace-balanced JSON object starting at text[start]=="{". */
 function balancedJson(text: string, start: number): string | undefined {
