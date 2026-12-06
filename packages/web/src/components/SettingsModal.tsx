@@ -112,6 +112,11 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
 
         {error && <p className="mt-4 text-sm text-red-400">{error}</p>}
 
+        <section className="mt-5">
+          <h3 className="text-xs font-medium uppercase tracking-wider text-zinc-500">Alerts</h3>
+          <BossNotificationToggle />
+        </section>
+
         <div className="mt-6 flex justify-end gap-2">
           <button onClick={onClose} className="rounded-lg border border-zinc-300 px-4 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800">
             Cancel
@@ -126,5 +131,34 @@ export function SettingsModal({ settings, onClose, onSaved }: Props) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Desktop-notification preference for Boss Alerts (browser-local setting). */
+function BossNotificationToggle() {
+  const [enabled, setEnabled] = useState(() => localStorage.getItem("localcrew-boss-notifications") !== "off");
+  const [perm, setPerm] = useState(() => (typeof Notification !== "undefined" ? Notification.permission : "unsupported"));
+  return (
+    <label className="mt-2 flex cursor-pointer items-center justify-between gap-3 text-sm text-zinc-600 dark:text-zinc-300">
+      <span>
+        Desktop notification when a run stops abnormally
+        <span className="block text-[11px] text-zinc-400">
+          Boss Alert pings while the tab is in the background{perm === "denied" ? " — blocked by the browser" : ""}
+        </span>
+      </span>
+      <input
+        type="checkbox"
+        checked={enabled}
+        onChange={(e) => {
+          const on = e.target.checked;
+          setEnabled(on);
+          localStorage.setItem("localcrew-boss-notifications", on ? "on" : "off");
+          if (on && typeof Notification !== "undefined" && Notification.permission === "default") {
+            void Notification.requestPermission().then((p) => setPerm(p));
+          }
+        }}
+        className="h-4 w-4 accent-indigo-600"
+      />
+    </label>
   );
 }

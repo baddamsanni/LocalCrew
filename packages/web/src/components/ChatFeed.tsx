@@ -10,7 +10,15 @@ const AGENT_META: Record<ChatAgent, { label: string; Icon: typeof Bot; badge: st
   system: { label: "System", Icon: Info, badge: "bg-zinc-500/10 text-zinc-500 dark:text-zinc-400" },
 };
 
-function AgentBubble({ item, onViewDiff }: { item: Extract<FeedItem, { kind: "agent" }>; onViewDiff?: (file: FileCard) => void }) {
+function AgentBubble({
+  item,
+  onViewDiff,
+  onBossRecover,
+}: {
+  item: Extract<FeedItem, { kind: "agent" }>;
+  onViewDiff?: (file: FileCard) => void;
+  onBossRecover?: (action: "continue" | "retry" | "compact_and_retry") => void;
+}) {
   const meta = AGENT_META[item.agent] ?? AGENT_META.system;
   return (
     <div className="flex gap-3">
@@ -42,6 +50,65 @@ function AgentBubble({ item, onViewDiff }: { item: Extract<FeedItem, { kind: "ag
           )}
         </div>
         {item.files?.map((f) => <FileCardView key={f.fileId} file={f} onViewDiff={onViewDiff} />)}
+        {item.bossAlert && <BossAlertCard alert={item.bossAlert} onAction={onBossRecover} />}
+      </div>
+    </div>
+  );
+}
+
+/** High-visibility stop-reason card — the "never stop silently" contract. */
+function BossAlertCard({
+  alert,
+  onAction,
+}: {
+  alert: import("../types").BossAlert;
+  onAction?: (action: "continue" | "retry" | "compact_and_retry") => void;
+}) {
+  const err = alert.severity === "error";
+  const labels: Record<string, string> = { continue: "Continue", retry: "Retry", compact_and_retry: "Compact & Retry" };
+  return (
+    <div
+      className={`mt-3 max-w-lg rounded-xl border px-3.5 py-3 ${
+        err
+          ? "border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/40"
+          : "border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40"
+      }`}
+    >
+      <div className="flex items-start gap-2.5">
+        <span
+          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${
+            err ? "bg-red-500" : "bg-amber-500"
+          }`}
+        >
+          !
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className={`text-[13px] font-semibold leading-snug ${err ? "text-red-800 dark:text-red-200" : "text-amber-800 dark:text-amber-200"}`}>
+            {alert.headline}
+          </p>
+          <p className={`mt-1 text-[11.5px] leading-relaxed ${err ? "text-red-700/80 dark:text-red-300/80" : "text-amber-700/80 dark:text-amber-300/80"}`}>
+            {alert.detail}
+          </p>
+          <p className="mt-1.5 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+            {alert.modelId ?? "unknown model"} · {alert.stopReason}
+            {alert.tokensUsed !== undefined ? ` · ${alert.tokensUsed.toLocaleString()} tokens` : ""}
+          </p>
+          {alert.suggestedActions.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {alert.suggestedActions.map((a) => (
+                <button
+                  key={a}
+                  onClick={() => onAction?.(a)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium text-white shadow-sm transition-colors ${
+                    err ? "bg-red-600 hover:bg-red-500" : "bg-amber-600 hover:bg-amber-500"
+                  }`}
+                >
+                  {labels[a] ?? a}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -177,6 +244,7 @@ export function ChatFeed({
   runStatus,
   onRespondApproval,
   onViewDiff,
+  onBossRecover,
 }: {
   items: FeedItem[];
   empty: React.ReactNode;
@@ -184,6 +252,7 @@ export function ChatFeed({
   runStatus?: string | null;
   onRespondApproval?: (id: string, approved: boolean) => void;
   onViewDiff?: (file: FileCard) => void;
+  onBossRecover?: (action: "continue" | "retry" | "compact_and_retry") => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Stick to the bottom only while the user hasn't scrolled up to read history.
@@ -259,7 +328,7 @@ export function ChatFeed({
               </div>
             );
           }
-          return <AgentBubble key={key} item={item} onViewDiff={onViewDiff} />;
+          return <AgentBubble key={key} item={item} onViewDiff={onViewDiff} onBossRecover={onBossRecover} />;
         })}
         {runStatus && (
           <div className="flex justify-center">

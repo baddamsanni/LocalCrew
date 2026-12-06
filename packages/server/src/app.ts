@@ -20,6 +20,7 @@ import { isModelAllowed, modelCards, selectModels } from "./models.js";
 import { openPath, revealPath } from "./openPath.js";
 import { AttachmentStore, MAX_UPLOAD_BYTES, type FileCard } from "./attachments.js";
 import { expandHome, LocalMacTools, realResolvePath } from "./connectors/localMac.js";
+import { buildBossAlert, classifyStop, StallWatchdog, type RunEvidence, type TurnFinishMeta } from "./stopWatchdog.js";
 import { sendToLocalDevin } from "./connectors/devinBridge.js";
 import { SignedLinkStore } from "./links.js";
 import { registerMobileBridgeRoutes, TunnelManager, type MobileBridgeDeps } from "./mcpServer.js";
@@ -45,6 +46,9 @@ export interface ServerOptions {
   dbPath?: string;
   modelsDir?: string;
   webRoot?: string;
+  /** Test hooks — shorten the watchdog/heartbeat timings in integration tests. */
+  stallMs?: number;
+  heartbeatMs?: number;
 }
 
 export interface BuildResult {
@@ -1585,6 +1589,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       if (!content.trim() && pendingFiles.length === 0) return;
       const msg = db.addAgentMessage(task?.id ?? null, agent, content);
       const messageId = crypto.randomUUID();
+      lastAssistantText = content;
+      lastAssistantMessageId = messageId;
       const files = pendingFiles.length ? pendingFiles.splice(0) : undefined;
       const steps = actionSteps.length ? [...actionSteps] : undefined;
       const thoughts = thinkingLog || undefined;
@@ -1613,7 +1619,19 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         : undefined,
     });
 
+    // Hijack: this endpoint owns the raw socket for the whole SSE lifetime —
+    // fastify must not try to finalize/serialize the response itself.
+    reply.hijack();
     reply.raw.writeHead(200, SSE_HEADERS);
+    // Long local 12B/26B runs must never be dropped by idle socket timeouts,
+    // and proxies/monitors get a liveness signal every 10s.
+    req.raw.setTimeout?.(0);
+    reply.raw.setTimeout?.(0);
+    const heartbeat = setInterval(() => {
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.write(": heartbeat\n\n");
+    }, opts.heartbeatMs ?? 10_000);
+    heartbeat.unref();
+
     // Stop button / tab close — abort every model turn immediately and stop
     // writing to the dead socket. NB: the disconnect signal is the RESPONSE
     // 'close' — req 'close' fires when the request body finishes, which would
@@ -1621,6 +1639,21 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     const abort = new AbortController();
     const dead = () => reply.raw.destroyed || reply.raw.writableEnded;
     reply.raw.on("close", () => abort.abort());
+
+    // ---- Boss Alert watchdog state: evidence collected across the whole run --
+    const watchdogEvidence: RunEvidence = { userAborted: false };
+    let lastFinishMeta: TurnFinishMeta | undefined;
+    let lastAssistantText = "";
+    let lastAssistantMessageId: string | undefined;
+    let verificationFailures = 0;
+    let missionTerminalStatus: string | undefined;
+    const stallDog = new StallWatchdog({
+      stallMs: opts.stallMs ?? 30_000,
+      onStall: () => {
+        watchdogEvidence.stalled = true;
+        abort.abort();
+      },
+    });
     // Buffer the crew's run:done so we can attach noteFile before sending one
     // consolidated completion event.
     let pendingDone: CrewEvent | undefined;
@@ -1659,6 +1692,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       emitStep({ stepId: id, title, toolName: tool, state: "running" });
     };
     const write = (evt: CrewEvent) => {
+      stallDog.beat();
+      if (evt.type === "verification_result" && !evt.passed) verificationFailures++;
+      if (evt.type === "board_update") {
+        missionTerminalStatus = evt.board.mission.status;
+        if (evt.board.mission.status === "paused") watchdogEvidence.hitBudgetOrStepLimit = true;
+      }
+      if (evt.type === "run:status" && /budget (exhausted|exceeded)|auto-paused/i.test(evt.label)) watchdogEvidence.hitBudgetOrStepLimit = true;
       if (evt.runId) runIdRef.id = evt.runId;
       if (evt.type === "file_ready") {
         pendingFiles.push(evt.file);
@@ -1699,9 +1739,43 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
       saveSummary: (s) => workspace.setRollingSummary(session!.id, s),
     });
 
+    /** Emit a Boss Alert onto the stream + persist it on the assistant message
+     *  + forward to Telegram for Builder missions (spec: never stop silently). */
+    const emitBossAlert = (alert: import("./stopWatchdog.js").BossAlert) => {
+      send({ type: "boss_alert", runId: runIdRef.id, alert });
+      if (lastAssistantMessageId) {
+        workspace.updateMessage(session.id, lastAssistantMessageId, { stopReason: alert.stopReason, bossAlert: alert });
+      } else {
+        // No assistant message survived — record the alert as a system message
+        // so the reason is visible after reload regardless.
+        workspace.appendMessage(session.id, {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          agent: "system",
+          content: alert.headline,
+          ts: new Date().toISOString(),
+          stopReason: alert.stopReason,
+          bossAlert: alert,
+        });
+      }
+      emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
+      // Telegram forward — only for Builder missions / long tasks when paired.
+      const tcfg = config.get().connectors.telegram;
+      if (mode === "builder" && tcfg.enabled && tcfg.allowedChatId !== undefined && telegram.isRunning) {
+        void telegram
+          .sendMessage(tcfg.allowedChatId, `LocalCrew — ${alert.headline}\n\n${alert.detail.slice(0, 300)}`)
+          .catch(() => undefined);
+      }
+    };
+
+    let runError: Error | undefined;
     try {
+      stallDog.start();
       const result = await runChat({
         sessionId: session.id,
+        onTurnFinish: (meta) => {
+          lastFinishMeta = meta;
+        },
         taskId: task?.id,
         prompt,
         mode,
@@ -1778,6 +1852,36 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         });
       }
 
+      // ---- Boss Alert: classify exactly WHY the run stopped -------------------
+      stallDog.stop();
+      watchdogEvidence.userAborted = abort.signal.aborted && !watchdogEvidence.stalled;
+      watchdogEvidence.outcome = result.outcome;
+      watchdogEvidence.finish = lastFinishMeta;
+      watchdogEvidence.finalText = result.final ?? lastAssistantText;
+      // Verification-gate stalls: mission ended blocked on a failed verdict with
+      // no budget cause — surface as tool_or_verify_failed instead of "completed".
+      if (
+        verificationFailures > 0 &&
+        missionTerminalStatus === "needs_you" &&
+        !watchdogEvidence.hitBudgetOrStepLimit &&
+        result.outcome === "completed"
+      ) {
+        watchdogEvidence.toolOrVerifyFailed = true;
+        watchdogEvidence.outcome = undefined; // let the flag drive classification
+      }
+      const stopReason = classifyStop(watchdogEvidence);
+      if (stopReason !== "completed" && stopReason !== "user_stopped") {
+        const alert = buildBossAlert(stopReason, {
+          modelId: `${provider.id}:${provider.modelName}`,
+          messageId: lastAssistantMessageId,
+          tokensUsed: lastFinishMeta?.completionTokens,
+          errorMessage: lastFinishMeta?.errorMessage,
+        });
+        emitBossAlert(alert);
+      } else if (stopReason === "user_stopped" && lastAssistantMessageId) {
+        workspace.updateMessage(session.id, lastAssistantMessageId, { stopReason });
+      }
+
       if (pendingDone && !dead()) {
         reply.raw.write(`event: ${pendingDone.type}\ndata: ${JSON.stringify(pendingDone)}\n\n`);
       }
@@ -1787,7 +1891,38 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         if (updated) emitEvent({ type: "task:updated", task: updated });
       }
       emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
+    } catch (err) {
+      // runChat itself threw — never die silently: classify, alert, close cleanly.
+      runError = err instanceof Error ? err : new Error(String(err));
+      stallDog.stop();
+      watchdogEvidence.userAborted = abort.signal.aborted && !watchdogEvidence.stalled;
+      watchdogEvidence.outcome = "error";
+      watchdogEvidence.errorMessage = runError.message;
+      watchdogEvidence.finish = lastFinishMeta;
+      watchdogEvidence.finalText = lastAssistantText;
+      const stopReason = classifyStop(watchdogEvidence);
+      if (stopReason !== "user_stopped") {
+        emitBossAlert(
+          buildBossAlert(stopReason, {
+            modelId: `${provider.id}:${provider.modelName}`,
+            messageId: lastAssistantMessageId,
+            errorMessage: runError.message,
+          }),
+        );
+      }
+      if (task) {
+        const updated = db.updateTaskStatus(task.id, "failed");
+        if (updated) emitEvent({ type: "task:updated", task: updated });
+      }
+      if (!dead()) {
+        reply.raw.write(
+          `event: run:done\ndata: ${JSON.stringify({ type: "run:done", runId: runIdRef.id, sessionId: session.id, outcome: "error", error: runError.message })}\n\n`,
+        );
+      }
+      emitEvent({ type: "chat:saved", session: workspace.getSession(session.id)! });
     } finally {
+      clearInterval(heartbeat);
+      stallDog.stop();
       // Abort can kill the run before the next say() — don't lose a file card
       // that already fired.
       if (pendingFiles.length) say("system", "");

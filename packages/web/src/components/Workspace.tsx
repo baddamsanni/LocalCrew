@@ -113,6 +113,8 @@ export interface WorkspaceProps {
   onUpload: (file: File) => Promise<UploadedAttachment>;
   /** Open a file card's before/after diff in the Workbench preview tab. */
   onViewDiff: (file: FileCard) => void;
+  /** Boss Alert recovery action (Continue / Compact & Retry / Retry). */
+  onBossRecover?: (action: "continue" | "retry" | "compact_and_retry") => void;
   onCompact: () => void;
   onBackToOnboarding: () => void;
 }
@@ -342,6 +344,7 @@ export function Workspace(props: WorkspaceProps) {
                 runStatus={props.runStatus}
                 onRespondApproval={props.onRespondApproval}
                 onViewDiff={props.onViewDiff}
+                onBossRecover={props.onBossRecover}
                 empty={
                   <div className="w-full max-w-lg">
                     <div className="text-center">

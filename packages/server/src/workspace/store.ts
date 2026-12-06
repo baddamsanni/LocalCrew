@@ -26,6 +26,10 @@ export interface SessionMessage {
   files?: FileCard[];
   /** User pressed Stop mid-generation — partial reply. */
   stopped?: boolean;
+  /** Classified stop reason for this turn (universal stop watchdog). */
+  stopReason?: string;
+  /** Boss Alert payload when the stop was abnormal — persists across reloads. */
+  bossAlert?: import("../stopWatchdog.js").BossAlert;
   /** Reasoning deltas streamed during this turn (think blocks, cloud
    * reasoning fields, orchestrator narration) — feeds the Thinking drawer. */
   thinkingLog?: string;
@@ -222,6 +226,16 @@ export class WorkspaceStore {
     );
     this.writeIndex(index);
     return session;
+  }
+
+  /** Patch an existing message in place (watchdog annotations, etc.). */
+  updateMessage(sessionId: string, messageId: string, patch: Partial<SessionMessage>): void {
+    const session = this.getSession(sessionId);
+    if (!session) return;
+    const i = session.messages.findIndex((m) => m.id === messageId);
+    if (i === -1) return;
+    session.messages[i] = { ...session.messages[i], ...patch };
+    this.writeSession(session);
   }
 
   /** Update the session's lifecycle mode (latest run wins). */

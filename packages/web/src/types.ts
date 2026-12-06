@@ -128,6 +128,8 @@ export interface SessionMessage {
   files?: FileCard[];
   /** User pressed Stop mid-generation — partial reply. */
   stopped?: boolean;
+  stopReason?: string;
+  bossAlert?: BossAlert;
   /** Reasoning stream captured during this turn (Thinking drawer). */
   thinkingLog?: string;
   /** Tool/action timeline produced during this turn. */
@@ -353,7 +355,8 @@ export type CrewEvent =
   | { type: "verification_result"; runId: string; missionId: string; taskId: string; passed: boolean; reason?: string }
   | { type: "teammate_chunk"; runId: string; missionId: string; agent: string; taskId: string; text: string }
   | { type: "teammate_done"; runId: string; missionId: string; agent: string; taskId: string; output: string }
-  | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
+  | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string }
+  | { type: "boss_alert"; runId: string; alert: BossAlert };
 
 /** Rich artifact payload for the Workbench "Preview & Diff" tab. */
 export interface PreviewPayload {
@@ -496,6 +499,28 @@ export interface BuilderAgent {
 }
 
 /** Items rendered in the chat feed. `seq` is the monotonic render order. */
+export interface BossAlert {
+  messageId?: string;
+  modelId?: string;
+  stopReason:
+    | "completed"
+    | "user_stopped"
+    | "max_tokens"
+    | "context_full"
+    | "premature_stop"
+    | "tool_or_verify_failed"
+    | "budget_or_step_limit"
+    | "stream_timeout_or_stall"
+    | "engine_error";
+  severity: "warning" | "error";
+  headline: string;
+  detail: string;
+  suggestedActions: Array<"continue" | "retry" | "compact_and_retry">;
+  tokensUsed?: number;
+  maxTokens?: number;
+  ts: string;
+}
+
 export type FeedItem =
   | {
       kind: "user";
@@ -518,6 +543,8 @@ export type FeedItem =
       files?: FileCard[];
       /** User pressed Stop mid-stream — partial reply kept. */
       stopped?: boolean;
+      /** Boss Alert — abnormal stop diagnosis rendered under this bubble. */
+      bossAlert?: BossAlert;
       /** Reasoning stream for this turn (Thinking drawer). */
       thinking?: string;
       /** Tool/action timeline for this turn. */

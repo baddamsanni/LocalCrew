@@ -1,6 +1,7 @@
 import os from "node:os";
 import type { GbnfJsonSchema } from "node-llama-cpp";
 import { emitEvent } from "./events.js";
+import type { TurnFinishMeta } from "./stopWatchdog.js";
 
 const GB = 1024 ** 3;
 
@@ -34,6 +35,8 @@ export interface AgentTurnOptions {
   compactAt?: number;
   /** Aborts generation immediately — returns the text streamed so far. */
   signal?: AbortSignal;
+  /** Receives exact generation finish metadata (stopReason) when the turn ends. */
+  onFinish?: (meta: TurnFinishMeta) => void;
 }
 
 /**
@@ -176,7 +179,7 @@ export class Engine {
 
       let streamed = "";
       try {
-        return await session.prompt(transcript, {
+        const meta = await session.promptWithMeta(transcript, {
           grammar,
           maxTokens: opts.maxTokens,
           temperature: opts.temperature,
@@ -186,9 +189,26 @@ export class Engine {
             opts.onToken?.(chunk);
           },
         });
+        const sr = meta.stopReason;
+        opts.onFinish?.({
+          finish:
+            sr === "maxTokens"
+              ? "maxTokens"
+              : sr === "abort"
+                ? "abort"
+                : sr === "eogToken" || sr === "stopGenerationTrigger" || sr === "customStopTrigger"
+                  ? "eog"
+                  : "unknown",
+          completionTokens: undefined,
+        });
+        return meta.responseText;
       } catch (e) {
         // Stop button / client disconnect — keep the partial completion.
-        if (opts.signal?.aborted) return streamed;
+        if (opts.signal?.aborted) {
+          opts.onFinish?.({ finish: "abort" });
+          return streamed;
+        }
+        opts.onFinish?.({ finish: "error", errorMessage: e instanceof Error ? e.message : String(e) });
         throw e;
       }
     } finally {

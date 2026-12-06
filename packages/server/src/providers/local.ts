@@ -41,6 +41,7 @@ export class LocalEngineProvider implements LLMProvider {
       contextSize: s.contextSize,
       temperature: s.temperature,
       compactAt: s.compactAt,
+      onFinish: opts.onFinish,
     });
   }
 }

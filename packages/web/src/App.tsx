@@ -344,6 +344,7 @@ export function App() {
           persisted: true,
           files: m.files,
           stopped: m.stopped,
+          bossAlert: m.bossAlert,
           thinking: m.thinkingLog,
           steps: m.actionSteps,
           ts: m.ts,
@@ -495,6 +496,31 @@ export function App() {
           case "file_ready":
             updateLiveAgent("assistant", (it) => ({ ...it, files: [...(it.files ?? []), evt.file] }));
             break;
+          case "boss_alert": {
+            // Attach the alert under the current/last assistant bubble and
+            // ping the desktop when the tab is in the background.
+            setFeed((f) => {
+              if (f.some((x) => x.kind === "agent" && x.bossAlert)) return f;
+              const idx = [...f].reverse().findIndex((x) => x.kind === "agent");
+              if (idx === -1) return f;
+              const at = f.length - 1 - idx;
+              const item = f[at];
+              return item.kind === "agent" ? [...f.slice(0, at), { ...item, bossAlert: evt.alert }, ...f.slice(at + 1)] : f;
+            });
+            if (
+              document.hidden &&
+              localStorage.getItem("localcrew-boss-notifications") !== "off" &&
+              typeof Notification !== "undefined" &&
+              Notification.permission === "granted"
+            ) {
+              try {
+                new Notification("LocalCrew: Boss, there's a problem", { body: evt.alert.headline, tag: evt.alert.ts });
+              } catch {
+                /* notification construction can fail headless */
+              }
+            }
+            break;
+          }
           case "board_update":
             setBuilderBoard(evt.board);
             setPaneOpen(true);
@@ -566,6 +592,25 @@ export function App() {
     setRunning(false);
     setRunStatus(null);
   }, []);
+
+  /** Boss Alert recovery buttons: Continue / Compact & Retry / Retry. */
+  const bossRecover = useCallback(
+    (action: "continue" | "retry" | "compact_and_retry") => {
+      const lastUser = [...feed].reverse().find((x): x is Extract<FeedItem, { kind: "user" }> => x.kind === "user");
+      if (action === "continue") {
+        send("Please continue exactly where you stopped — pick up mid-thought and finish the task without restarting.");
+      } else if (lastUser) {
+        const prefix =
+          action === "compact_and_retry"
+            ? "(Context was compacted for this retry — focus on the essential ask) "
+            : "";
+        send(`${prefix}${lastUser.text}`);
+      } else {
+        send("Please retry the last task.");
+      }
+    },
+    [feed, send],
+  );
 
   /** Thinking drawer toggle — persists the open pref; closing marks the
    * current turn dismissed so auto-open won't re-pop it mid-run. */
@@ -789,6 +834,7 @@ export function App() {
             .catch(() => undefined)
         }
         onSend={send}
+        onBossRecover={bossRecover}
         onStop={stop}
         onUpload={uploadAttachment}
         onViewDiff={viewDiff}

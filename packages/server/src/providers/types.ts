@@ -1,5 +1,6 @@
 import type { GbnfJsonSchema } from "node-llama-cpp";
 import type { ChatMessage } from "../engine.js";
+import type { TurnFinishMeta } from "../stopWatchdog.js";
 
 export interface TurnOptions {
   /** Role prompt for this agent. */
@@ -19,6 +20,9 @@ export interface TurnOptions {
   temperature?: number;
   /** Aborts generation immediately (Stop button / client disconnect). */
   signal?: AbortSignal;
+  /** Reports exact finish metadata (stop reason, tokens) when generation ends —
+   *  powers the universal stop-reason watchdog. */
+  onFinish?: (meta: TurnFinishMeta) => void;
 }
 
 /** One interchangeable "brain" for the crew: local GGUF or remote API. */

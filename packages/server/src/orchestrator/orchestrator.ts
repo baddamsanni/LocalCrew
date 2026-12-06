@@ -70,7 +70,12 @@ export type CrewEvent =
         revealPath?: string;
       };
     }
-  | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
+  | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string }
+  | {
+      type: "boss_alert";
+      runId: string;
+      alert: import("../stopWatchdog.js").BossAlert;
+    };
 
 export interface SubagentArtifact {
   name: SubAgent;
@@ -131,6 +136,8 @@ export interface RunChatOptions {
   recordArtifact?: (a: SubagentArtifact) => void;
   /** Builder-mode team config: preset selection + mission token budget + shell-verify gate. */
   builder?: { presetId?: string; tokenBudget?: number; allowVerifyCmd?: boolean; boardDb?: BoardDb };
+  /** Receives exact finish metadata after every model turn — powers the stop-reason watchdog. */
+  onTurnFinish?: (meta: import("../stopWatchdog.js").TurnFinishMeta) => void;
 }
 
 const MAX_TOKENS = { sub: 2048, qa: 1024 };
@@ -549,6 +556,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       messages,
       maxTokens,
       signal: opts.signal,
+      onFinish: opts.onTurnFinish,
       onThink: (t) => emit({ type: "thinking", runId, agent, delta: t }),
       onToken: (t) => {
         acc += t;
@@ -638,6 +646,7 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         messages: msgs,
         maxTokens,
         signal: opts.signal,
+        onFinish: opts.onTurnFinish,
         onThink: (t) => emit({ type: "thinking", runId, agent, delta: t }),
         onToken: (t) => {
           raw += t;
