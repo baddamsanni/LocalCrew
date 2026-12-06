@@ -1318,26 +1318,74 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     }
   });
 
-  /** Serve a generated file (workspace/outputs) as a browser download. */
-  app.get<{ Params: { fileId: string } }>("/api/files/download/:fileId", async (req, reply) => {
-    const outDir = path.join(workspace.dir, "outputs");
-    const resolved = path.resolve(outDir, req.params.fileId);
-    if (!resolved.startsWith(path.resolve(outDir) + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
-      reply.code(404);
-      return reply.send({ error: "file not found" });
+  /**
+   * Realpath-sandboxed file serving. `..` traversal and symlink escapes are
+   * rejected with 403; missing files 404. Files may live in workspace/outputs
+   * (generated) or workspace/uploads (originals, for before/after preview).
+   */
+  const resolveWorkspaceFile = (
+    fileId: string,
+  ): { abs: string; error?: undefined } | { abs?: undefined; error: { code: number; message: string } } => {
+    if (!fileId || /[\0]/.test(fileId)) return { error: { code: 403, message: "forbidden" } };
+    const candidates = [path.join(workspace.dir, "outputs"), path.join(workspace.dir, "uploads")];
+    for (const dir of candidates) {
+      const lexical = path.resolve(dir, fileId);
+      if (!lexical.startsWith(path.resolve(dir) + path.sep)) continue; // traversal — try nothing
+      if (!fs.existsSync(lexical)) continue;
+      const real = realResolvePath(lexical);
+      const realDir = realResolvePath(dir);
+      if (!real.startsWith(realDir + path.sep)) {
+        return { error: { code: 403, message: "forbidden — path escapes the workspace sandbox" } };
+      }
+      if (!fs.statSync(real).isFile()) continue;
+      return { abs: real };
     }
-    const name = path.basename(resolved);
-    const mime = name.endsWith(".pdf")
+    if (fileId.includes("..")) return { error: { code: 403, message: "forbidden — traversal rejected" } };
+    return { error: { code: 404, message: "file not found" } };
+  };
+
+  const mimeFor = (name: string) =>
+    name.endsWith(".pdf")
       ? "application/pdf"
       : name.endsWith(".docx")
         ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        : "application/octet-stream";
+        : name.endsWith(".txt") || name.endsWith(".md")
+          ? "text/plain; charset=utf-8"
+          : "application/octet-stream";
+
+  /** Serve a generated file (workspace/outputs) as a browser download. */
+  app.get<{ Params: { fileId: string } }>("/api/files/download/:fileId", async (req, reply) => {
+    const hit = resolveWorkspaceFile(req.params.fileId);
+    if (!hit.abs) {
+      const err = hit.error ?? { code: 404, message: "file not found" };
+      reply.code(err.code);
+      return reply.send({ error: err.message });
+    }
+    const name = path.basename(hit.abs);
     reply.raw.writeHead(200, {
-      "content-type": mime,
-      "content-length": fs.statSync(resolved).size,
+      "content-type": mimeFor(name),
+      "content-length": fs.statSync(hit.abs).size,
       "content-disposition": `attachment; filename="${name.replace(/"/g, "")}"`,
     });
-    fs.createReadStream(resolved).pipe(reply.raw);
+    fs.createReadStream(hit.abs).pipe(reply.raw);
+    return reply;
+  });
+
+  /** Inline preview (PDF before/after viewer, text diffs) — same sandbox, no attachment disposition. */
+  app.get<{ Params: { fileId: string } }>("/api/files/preview/:fileId", async (req, reply) => {
+    const hit = resolveWorkspaceFile(req.params.fileId);
+    if (!hit.abs) {
+      const err = hit.error ?? { code: 404, message: "file not found" };
+      reply.code(err.code);
+      return reply.send({ error: err.message });
+    }
+    const name = path.basename(hit.abs);
+    reply.raw.writeHead(200, {
+      "content-type": mimeFor(name),
+      "content-length": fs.statSync(hit.abs).size,
+      "content-disposition": `inline; filename="${name.replace(/"/g, "")}"`,
+    });
+    fs.createReadStream(hit.abs).pipe(reply.raw);
     return reply;
   });
 

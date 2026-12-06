@@ -3,6 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { PDFParse } from "pdf-parse";
 import { normalizeReplacements, type ToolResult } from "./connectors/localMac.js";
+import {
+  patchDocxXml,
+  replaceInDocxXml,
+  scanDocx,
+  validateDocxXml,
+  createDocxFromSpec,
+  type DocxOperation,
+  type DocxSpec,
+} from "./docs/docxEngine.js";
+import { editPdfStructural, extractPdfText, reflowPdf, type PdfStructuralOps } from "./docs/pdfEngine.js";
 
 const escXml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -51,6 +61,11 @@ export interface FileCard {
   afterText?: string;
   /** Original on-disk file (in-place edits) — powers "Reveal in Finder". */
   revealPath?: string;
+  /** PDF edit pipeline — structural (vector-preserving) or reflow. */
+  mode?: string;
+  /** Inline preview endpoints for the before/after PDF viewer. */
+  beforeUrl?: string;
+  afterUrl?: string;
 }
 
 const ext = (name: string) => path.extname(name).toLowerCase();
@@ -238,8 +253,40 @@ export class AttachmentStore {
     return pool.length === 1 ? pool[0] : undefined;
   }
 
-  /** read_attached_document — returns extracted text, capped for context. */
-  readAttachment(att: Attachment): ToolResult {
+  /** read_attached_document — for .docx returns a paragraph-indexed structural
+   *  map ([P1], [P2 | Heading1], [P7 | T1:R2:C1]) the model can target with
+   *  edit operations; other types return extracted text, capped for context. */
+  async readAttachmentStructured(att: Attachment): Promise<ToolResult> {
+    if (ext(att.filename) === ".docx") {
+      try {
+        const JSZip = (await import("jszip")).default;
+        const zip = await JSZip.loadAsync(fs.readFileSync(att.path));
+        const parts: string[] = [];
+        const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+        if (docXml) {
+          const map = scanDocx(docXml);
+          parts.push(`--- ${att.filename} — STRUCTURAL MAP (${map.paragraphs.length} paragraphs) ---`);
+          parts.push(
+            "Edit by targetId with edit_attached_docx operations, e.g. {\"targetId\":\"P4\",\"action\":\"replace\",\"text\":\"…\"}. Table cells: [T1:R1:C1].",
+          );
+          parts.push(map.lines.join("\n"));
+        }
+        for (const hf of Object.keys(zip.files).filter((n) => /word\/(header|footer)\d*\.xml$/.test(n))) {
+          const xml = await zip.file(hf)?.async("string");
+          if (!xml) continue;
+          const m = scanDocx(xml);
+          if (m.lines.length) parts.push(`\n--- ${hf} (read-only) ---\n${m.lines.join("\n")}`);
+        }
+        if (parts.length > 2) return { ok: true, result: parts.join("\n").slice(0, 14_000) };
+        if (docXml) return { ok: true, result: parts.join("\n").slice(0, 14_000) };
+      } catch (err) {
+        return { ok: false, error: `Could not parse ${att.filename}: ${err instanceof Error ? err.message : err}` };
+      }
+    }
+    return this.readAttachmentSyncText(att);
+  }
+
+  private readAttachmentSyncText(att: Attachment): ToolResult {
     const CAP = 12_000;
     const body = att.text.length > CAP ? `${att.text.slice(0, CAP)}\n…[truncated — ${att.text.length} chars total]` : att.text;
     const meta = att.pageCount ? `, ${att.pageCount} ${ext(att.filename) === ".pdf" ? "pages" : "paragraphs"}` : "";
@@ -282,58 +329,34 @@ export class AttachmentStore {
         const zip = await JSZip.loadAsync(fs.readFileSync(att.path));
         const file = zip.file("word/document.xml");
         if (!file) return { ok: false, error: `${att.filename} has no word/document.xml` };
-        let docXml = await file.async("string");
-        beforeText = paragraphTexts(docXml).join("\n");
+        const docXml = await file.async("string");
+        beforeText = scanDocx(docXml).lines.join("\n");
 
-        let appliedCount = 0;
-        const docXmlBefore = docXml;
-        for (const r of replacements) {
-          const findEsc = escXml(r.find);
-          let count = 0;
-          docXml = docXml.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full, inner: string) => {
-            if (!inner.includes(findEsc)) return full;
-            count++;
-            return full.replace(inner, inner.split(findEsc).join(escXml(r.replace ?? "")));
-          });
-          if (count === 0) {
-            docXml = docXml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
-              const runs = [...para.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)];
-              if (!runs.length) return para;
-              const text = runs.map((m) => unescXml(m[1])).join("");
-              if (!text.includes(r.find)) return para;
-              count++;
-              const merged = text.split(r.find).join(r.replace ?? "");
-              let first = true;
-              return para.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full) => {
-                if (!first) return full.replace(/<w:t([^>]*)>[\s\S]*?<\/w:t>/, "<w:t$1></w:t>");
-                first = false;
-                return full.replace(
-                  /<w:t([^>]*)>[\s\S]*?<\/w:t>/,
-                  `<w:t$1${/xml:space/.test(full) ? "" : ' xml:space="preserve"'}>${escXml(merged)}</w:t>`,
-                );
-              });
-            });
-          }
-          appliedCount += count;
-          summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
-        }
-        if (replacements.length > 0 && (appliedCount === 0 || docXml === docXmlBefore) && !appends.length) {
+        const patched = replaceInDocxXml(docXml, replacements.map((r) => ({ find: r.find, replace: r.replace })));
+        let finalXml = patched.xml;
+        let appliedCount = patched.appliedCount;
+        summary.push(...patched.summary);
+
+        if (replacements.length > 0 && (appliedCount === 0 || finalXml === docXml) && !appends.length) {
           return {
             ok: false,
-            error: `No matching text found in ${att.filename} — none of the ${replacements.length} replacement(s) applied; file was not modified. Check the exact wording (whitespace/case) and retry.`,
+            error: `No matching text found in ${att.filename} — none of the ${replacements.length} replacement(s) applied; document unchanged. Read the structural map first and check exact wording.`,
           };
         }
         if (appends.length) {
           const paras = appends
             .map((t) => `<w:p><w:r><w:t xml:space="preserve">${escXml(t)}</w:t></w:r></w:p>`)
             .join("");
-          if (docXml.includes("<w:sectPr")) docXml = docXml.replace(/<w:sectPr/, `${paras}<w:sectPr`);
-          else docXml = docXml.replace(/<\/w:body>/, `${paras}</w:body>`);
+          if (finalXml.includes("<w:sectPr")) finalXml = finalXml.replace(/<w:sectPr/, `${paras}<w:sectPr`);
+          else finalXml = finalXml.replace(/<\/w:body>/, `${paras}</w:body>`);
+          appliedCount += appends.length;
           summary.push(`appended ${appends.length} paragraph${appends.length === 1 ? "" : "s"}`);
         }
-        zip.file("word/document.xml", docXml);
+        const guard = validateDocxXml(finalXml);
+        if (!guard.valid) return { ok: false, error: `Edit aborted — ${guard.error}; document unchanged.` };
+        zip.file("word/document.xml", finalXml);
         fs.writeFileSync(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
-        afterText = paragraphTexts(docXml).join("\n");
+        afterText = scanDocx(finalXml).lines.join("\n");
       } else {
         // .pdf / .txt / .md — apply edits to the extracted text, then emit a
         // clean revised document (pdf-lib rebuild for .pdf).
@@ -359,6 +382,10 @@ export class AttachmentStore {
         afterText = revised;
 
         if (e === ".pdf") {
+          const reflowed = await reflowPdf(att.path, outPath, undefined, { extractedText: revised });
+          if (reflowed.ok) {
+            summary.push("rebuilt as print-ready PDF (headless Chrome)");
+          } else {
           const { PDFDocument, StandardFonts } = await import("pdf-lib");
           const doc = await PDFDocument.create();
           const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -396,6 +423,7 @@ export class AttachmentStore {
             y -= LEAD * 0.5;
           }
           fs.writeFileSync(outPath, await doc.save());
+          }
         } else {
           fs.writeFileSync(outPath, revised, "utf8");
         }
@@ -423,5 +451,202 @@ export class AttachmentStore {
           : { kind: "docx-diff", path: outPath, title: outName, beforeText, afterText },
       fileReady: card,
     };
+  }
+
+  private writeOutput(outName: string): { outDir: string; outPath: string } {
+    const outDir = this.dirs.outputs();
+    fs.mkdirSync(outDir, { recursive: true });
+    return { outDir, outPath: path.join(outDir, outName) };
+  }
+
+  private fileCard(outName: string, diffSummary: string, beforeText: string, afterText: string): FileCard {
+    const stat = fs.statSync(path.join(this.dirs.outputs(), outName));
+    return {
+      fileId: outName,
+      filename: outName,
+      sizeBytes: stat.size,
+      downloadUrl: `/api/files/download/${encodeURIComponent(outName)}`,
+      diffSummary,
+      beforeText,
+      afterText,
+    };
+  }
+
+  /**
+   * edit_attached_docx — strict paragraph-indexed operations patcher.
+   * operations: [{ targetId: "P4" | "T1:R1:C1", action, text?, trackChanges? }]
+   */
+  async editDocx(
+    att: Attachment,
+    args: { operations?: DocxOperation[]; trackChanges?: boolean },
+  ): Promise<ToolResult> {
+    if (ext(att.filename) !== ".docx") return { ok: false, error: `${att.filename} is not a .docx` };
+    const ops = Array.isArray(args.operations) ? args.operations : [];
+    if (!ops.length) {
+      return {
+        ok: false,
+        error:
+          'Nothing to do — pass operations[], e.g. [{"targetId":"P4","action":"replace","text":"new text"}]. Read the document first to get the [P#] map.',
+      };
+    }
+    try {
+      const JSZip = (await import("jszip")).default;
+      const zip = await JSZip.loadAsync(fs.readFileSync(att.path));
+      const file = zip.file("word/document.xml");
+      if (!file) return { ok: false, error: `${att.filename} has no word/document.xml` };
+      const docXml = await file.async("string");
+      const beforeText = scanDocx(docXml).lines.join("\n");
+
+      const globalTrack = args.trackChanges === true;
+      const patched = patchDocxXml(
+        docXml,
+        ops.map((o) => ({
+          targetId: String(o.targetId ?? ""),
+          action: o.action,
+          text: typeof o.text === "string" ? o.text : undefined,
+          trackChanges: o.trackChanges === true || globalTrack,
+        })),
+      );
+      if (patched.appliedCount === 0) {
+        return {
+          ok: false,
+          error: `No target paragraphs matched; document unchanged. ${patched.errors.join("; ") || "Check targetIds against the structural map."}`,
+        };
+      }
+      if (patched.xml === docXml) {
+        return { ok: false, error: "Edit produced a byte-identical document — nothing changed." };
+      }
+      const guard = validateDocxXml(patched.xml);
+      if (!guard.valid) return { ok: false, error: `Edit aborted — ${guard.error}; document unchanged.` };
+
+      zip.file("word/document.xml", patched.xml);
+      const outName = `edited-${att.filename}`;
+      const { outPath } = this.writeOutput(outName);
+      fs.writeFileSync(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
+      const afterText = scanDocx(patched.xml).lines.join("\n");
+      const diffSummary = patched.summary.join("; ") + (patched.errors.length ? ` (skipped: ${patched.errors.join("; ")})` : "");
+      return {
+        ok: true,
+        result: `Wrote ${outName} — ${patched.appliedCount} operation${patched.appliedCount === 1 ? "" : "s"} applied${patched.errors.length ? `, ${patched.errors.length} skipped` : ""}.\n${patched.summary.join("\n")}`,
+        preview: { kind: "docx-diff", path: outPath, beforeText, afterText },
+        fileReady: this.fileCard(outName, diffSummary, beforeText, afterText),
+      };
+    } catch (err) {
+      return { ok: false, error: `Edit failed for ${att.filename}: ${err instanceof Error ? err.message : err}` };
+    }
+  }
+
+  /**
+   * edit_attached_pdf — 2-track editing:
+   *   Track A structural: fillFormFields / stamp / appendPages / deletePages / reorderPages
+   *   Track B reflow: html rewrite rendered in headless Chrome
+   */
+  async editPdf(
+    att: Attachment,
+    args: {
+      action?: string;
+      fillFormFields?: Record<string, string>;
+      stamp?: { text: string; pages?: number[]; opacity?: number };
+      appendPages?: number;
+      deletePages?: number[];
+      reorderPages?: number[];
+      html?: string;
+    },
+  ): Promise<ToolResult> {
+    if (ext(att.filename) !== ".pdf") return { ok: false, error: `${att.filename} is not a .pdf` };
+    const outName = `edited-${att.filename}`;
+    const { outPath } = this.writeOutput(outName);
+
+    const structural: PdfStructuralOps = {};
+    if (args.fillFormFields && typeof args.fillFormFields === "object") structural.fillFormFields = args.fillFormFields;
+    if (args.stamp && typeof args.stamp.text === "string") structural.stamp = args.stamp;
+    if (typeof args.appendPages === "number") structural.appendPages = args.appendPages;
+    if (Array.isArray(args.deletePages)) structural.deletePages = args.deletePages.map(Number);
+    if (Array.isArray(args.reorderPages)) structural.reorderPages = args.reorderPages.map(Number);
+    const hasStructural = Object.keys(structural).length > 0;
+    const wantsReflow = typeof args.html === "string" && args.html.trim().length > 0;
+
+    if (!hasStructural && !wantsReflow) {
+      return {
+        ok: false,
+        error:
+          'Nothing to do — pass structural ops (fillFormFields/stamp/appendPages/deletePages/reorderPages) for in-place vector-preserving edits, or "html" for a clean reflow rewrite.',
+      };
+    }
+
+    try {
+      const extraction = await extractPdfText(att.path);
+      const beforeText = extraction.text.slice(0, 12_000);
+
+      if (wantsReflow) {
+        if (extraction.scannedOnly && extraction.text.trim().length < 40) {
+          return {
+            ok: false,
+            error:
+              "This PDF appears to be scanned/image-only — no extractable text to reflow. A vision-capable model is required to read it; refusing to produce a blank PDF.",
+          };
+        }
+        const res = await reflowPdf(att.path, outPath, args.html, { extractedText: extraction.text });
+        if (!res.ok) return { ok: false, error: res.error ?? "reflow failed" };
+        const after = await extractPdfText(outPath).catch(() => ({ text: "", pageCount: 0, scannedOnly: false }));
+        const diffSummary = "Reflow rewrite: original text extracted, layout rebuilt as print-ready HTML → crisp PDF";
+        return {
+          ok: true,
+          result: `Wrote ${outName} — reflowed via headless Chrome (${extraction.pageCount} source pages). Original vectors/text were re-set as clean print HTML.`,
+          preview: { kind: "pdf-diff", path: outPath, beforeText, afterText: after.text.slice(0, 12_000) },
+          fileReady: {
+            ...this.fileCard(outName, diffSummary, beforeText, after.text.slice(0, 12_000)),
+            mode: "reflow",
+            beforeUrl: `/api/files/preview/${encodeURIComponent(path.basename(att.path))}`,
+            afterUrl: `/api/files/preview/${encodeURIComponent(outName)}`,
+          } as FileCard,
+        };
+      }
+
+      const res = await editPdfStructural(att.path, outPath, structural);
+      if (!res.ok) return { ok: false, error: res.error ?? "structural edit failed" };
+      const after = await extractPdfText(outPath).catch(() => ({ text: beforeText, pageCount: 0, scannedOnly: false }));
+      const diffSummary = res.summary.join("; ");
+      return {
+        ok: true,
+        result: `Wrote ${outName} — ${diffSummary}. Original vector layout preserved.`,
+        preview: { kind: "pdf-diff", path: outPath, beforeText, afterText: after.text.slice(0, 12_000) },
+        fileReady: {
+          ...this.fileCard(outName, diffSummary, beforeText, after.text.slice(0, 12_000)),
+          mode: "structural",
+          beforeUrl: `/api/files/preview/${encodeURIComponent(path.basename(att.path))}`,
+          afterUrl: `/api/files/preview/${encodeURIComponent(outName)}`,
+        } as FileCard,
+      };
+    } catch (err) {
+      return { ok: false, error: `PDF edit failed for ${att.filename}: ${err instanceof Error ? err.message : err}` };
+    }
+  }
+
+  /** create_docx_from_spec — from-scratch styled .docx via the `docx` package. */
+  async createDocx(args: { filename?: string; spec: DocxSpec }): Promise<ToolResult> {
+    const spec = args.spec ?? {};
+    if (!spec.title && !(spec.sections ?? []).length) {
+      return { ok: false, error: "Nothing to render — pass spec.title and/or spec.sections[]" };
+    }
+    try {
+      const buf = await createDocxFromSpec(spec);
+      const baseName = safeName(args.filename || `${spec.title ?? "document"}.docx`);
+      const outName = baseName.toLowerCase().endsWith(".docx") ? baseName : `${baseName}.docx`;
+      const { outPath } = this.writeOutput(outName);
+      fs.writeFileSync(outPath, buf);
+      const afterText = [spec.title ?? "", ...(spec.sections ?? []).flatMap((s) => [s.heading ?? "", ...(s.paragraphs ?? [])])]
+        .filter(Boolean)
+        .join("\n");
+      const diffSummary = `created from spec — ${(spec.sections ?? []).length} section${(spec.sections ?? []).length === 1 ? "" : "s"}`;
+      return {
+        ok: true,
+        result: `Created ${outName} (${buf.length} bytes) — styled headings, paragraphs, bullets and tables. Download card attached.`,
+        preview: { kind: "docx-diff", path: outPath, title: outName, beforeText: "", afterText },
+        fileReady: this.fileCard(outName, diffSummary, "", afterText),
+      };
+    } catch (err) {
+      return { ok: false, error: `create_docx_from_spec failed: ${err instanceof Error ? err.message : err}` };
+    }
   }
 }

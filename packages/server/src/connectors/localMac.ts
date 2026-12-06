@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { replaceInDocxXml, scanDocx, validateDocxXml, escXml as dxEsc, unescXml as dxUnesc } from "../docs/docxEngine.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +16,7 @@ export interface ToolResult {
   error?: string;
   /** Optional rich payload for the Workbench "Preview & Diff" tab. */
   preview?: {
-    kind: "docx-diff";
+    kind: "docx-diff" | "pdf-diff";
     path: string;
     backupPath?: string;
     beforeText: string;
@@ -24,6 +25,9 @@ export interface ToolResult {
   };
   /** Optional downloadable file card emitted as `file_ready` (edit_attached_document). */
   fileReady?: {
+    mode?: string;
+    beforeUrl?: string;
+    afterUrl?: string;
     fileId: string;
     filename: string;
     sizeBytes: number;
@@ -367,11 +371,11 @@ export class LocalMacTools {
       const JSZip = (await import("jszip")).default;
       const zip = await JSZip.loadAsync(fs.readFileSync(resolved));
       const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
-      const paras = paragraphTexts(docXml);
-      const outline = paras.map((t, i) => `[${i}] ${t.replace(/\s+/g, " ").slice(0, 140)}`).join("\n");
+      const map = scanDocx(docXml);
+      const outline = map.lines.join("\n");
       return {
         ok: true,
-        result: `--- ${resolved} (${paras.length} paragraphs) ---\n${text.trim()}\n\nParagraph index:\n${outline}`,
+        result: `--- ${resolved} — STRUCTURAL MAP (${map.paragraphs.length} paragraphs) ---\n${outline}\n\nPlain text:\n${text.trim()}`,
       };
     } catch (e) {
       return { ok: false, error: `Cannot read ${resolved}: ${e instanceof Error ? e.message : e}` };
@@ -427,39 +431,11 @@ export class LocalMacTools {
       const summary: string[] = [];
       const docXmlBefore = docXml;
       let appliedCount = 0;
-      for (const r of reps) {
-        const findEsc = escXml(r.find);
-        let count = 0;
-
-        // Pass 1: run-level replace (keeps inline formatting intact).
-        docXml = docXml.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full, inner: string) => {
-          if (!inner.includes(findEsc)) return full;
-          count++;
-          return full.replace(inner, inner.split(findEsc).join(escXml(r.replace ?? "")));
-        });
-
-        // Pass 2: paragraph-merge fallback for finds split across runs.
-        if (count === 0) {
-          docXml = docXml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
-            const runs = [...para.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)];
-            if (!runs.length) return para;
-            const text = runs.map((m) => unescXml(m[1])).join("");
-            if (!text.includes(r.find)) return para;
-            count++;
-            const merged = text.split(r.find).join(r.replace ?? "");
-            let first = true;
-            return para.replace(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g, (full) => {
-              if (!first) return full.replace(/<w:t([^>]*)>[\s\S]*?<\/w:t>/, "<w:t$1></w:t>");
-              first = false;
-              return full.replace(
-                /<w:t([^>]*)>[\s\S]*?<\/w:t>/,
-                `<w:t$1${/xml:space/.test(full) ? "" : ' xml:space="preserve"'}>${escXml(merged)}</w:t>`,
-              );
-            });
-          });
-        }
-        appliedCount += count;
-        summary.push(`"${r.find}" → "${r.replace ?? ""}": ${count} replacement${count === 1 ? "" : "s"}`);
+      {
+        const patched = replaceInDocxXml(docXml, reps.map((r) => ({ find: r.find, replace: r.replace })));
+        docXml = patched.xml;
+        appliedCount = patched.appliedCount;
+        summary.push(...patched.summary);
       }
 
       // Never report false success: replacements were requested but nothing
@@ -492,6 +468,8 @@ export class LocalMacTools {
         if (!this.isAllowed(target)) return { ok: false, error: `Target is outside the approved folders: ${target}` };
       }
 
+      const guard = validateDocxXml(docXml);
+      if (!guard.valid) return { ok: false, error: `Edit aborted — ${guard.error}; original file untouched (backup kept).` };
       zip.file("word/document.xml", docXml);
       const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
       fs.writeFileSync(target, out);

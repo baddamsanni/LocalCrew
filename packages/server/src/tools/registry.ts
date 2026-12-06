@@ -371,7 +371,7 @@ export function builtinSpecs(deps: {
           const names = attachments!.forSession(ctx?.sessionId).map((a) => a.filename);
           return { ok: false, error: `Attachment not found — attached to this chat: ${names.join(", ") || "none"}` };
         }
-        return attachments!.readAttachment(att);
+        return attachments!.readAttachmentStructured(att);
       },
     },
     {
@@ -422,6 +422,109 @@ export function builtinSpecs(deps: {
           appendParagraphs: Array.isArray(c.args.appendParagraphs)
             ? (c.args.appendParagraphs as unknown[]).map(String)
             : [],
+        });
+      },
+    },
+    {
+      name: "edit_attached_docx",
+      description:
+        'Surgically edit an attached .docx by paragraph index — preserves fonts/styles/layout exactly. First call read_attached_document to get the [P#] structural map, then pass operations like [{"targetId":"P4","action":"replace","text":"new paragraph text"}] (actions: replace | insert_after | delete; targets: P# or cell T1:R1:C1). Set trackChanges:true so the user can Accept/Reject edits in Microsoft Word.',
+      parametersSchema: obj(
+        {
+          attachmentId: { type: "string" },
+          filename: { type: "string" },
+          operations: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                targetId: { type: "string", description: "P4 or T1:R1:C1 from the structural map" },
+                action: { type: "string", description: "replace | insert_after | delete" },
+                text: { type: "string", description: "new text for replace/insert_after" },
+                trackChanges: { type: "boolean" },
+              },
+              required: ["targetId", "action"],
+            },
+          },
+          trackChanges: { type: "boolean", description: "wrap ALL edits in Word tracked-change markup" },
+        },
+        ["operations"],
+      ),
+      requiresLocalBrain: false,
+      requiresApproval: false,
+      enabled: hasAttachments,
+      describeCall: (a) => {
+        const n = Array.isArray(a.operations) ? a.operations.length : 0;
+        return `Edit attached docx ${base(a.filename ?? a.attachmentId)} — ${n} op${n === 1 ? "" : "s"}${a.trackChanges ? " (tracked)" : ""}`;
+      },
+      run: async (c, ctx) => {
+        const att = attachments!.resolve(ctx?.sessionId, {
+          attachmentId: c.args.attachmentId ? String(c.args.attachmentId) : undefined,
+          filename: c.args.filename ? String(c.args.filename) : undefined,
+        });
+        if (!att) return { ok: false, error: "Attachment not found in this chat" };
+        return attachments!.editDocx(att, {
+          operations: Array.isArray(c.args.operations) ? (c.args.operations as never) : [],
+          trackChanges: c.args.trackChanges === true,
+        });
+      },
+    },
+    {
+      name: "edit_attached_pdf",
+      description:
+        'Edit an attached .pdf two ways — STRUCTURAL (vector-preserving): fillFormFields {name:value}, stamp {text,pages?,opacity?}, appendPages n, deletePages [n…], reorderPages [permutation]; or REFLOW (clean rewrite): pass "html" with print-ready semantic HTML replicating the document content with the requested changes — it renders to a crisp PDF in headless Chrome. Read the attachment first.',
+      parametersSchema: obj(
+        {
+          attachmentId: { type: "string" },
+          filename: { type: "string" },
+          fillFormFields: { type: "object" },
+          stamp: { type: "object" },
+          appendPages: { type: "number" },
+          deletePages: { type: "array" },
+          reorderPages: { type: "array" },
+          html: { type: "string", description: "print-ready semantic HTML for a full clean rewrite" },
+        },
+        [],
+      ),
+      requiresLocalBrain: false,
+      requiresApproval: false,
+      enabled: hasAttachments,
+      describeCall: (a) => `Edit attached pdf ${base(a.filename ?? a.attachmentId)}${a.html ? " — reflow rewrite" : " — structural"}`,
+      run: async (c, ctx) => {
+        const att = attachments!.resolve(ctx?.sessionId, {
+          attachmentId: c.args.attachmentId ? String(c.args.attachmentId) : undefined,
+          filename: c.args.filename ? String(c.args.filename) : undefined,
+        });
+        if (!att) return { ok: false, error: "Attachment not found in this chat" };
+        return attachments!.editPdf(att, {
+          fillFormFields: c.args.fillFormFields as Record<string, string> | undefined,
+          stamp: c.args.stamp as { text: string; pages?: number[]; opacity?: number } | undefined,
+          appendPages: typeof c.args.appendPages === "number" ? c.args.appendPages : undefined,
+          deletePages: Array.isArray(c.args.deletePages) ? (c.args.deletePages as number[]) : undefined,
+          reorderPages: Array.isArray(c.args.reorderPages) ? (c.args.reorderPages as number[]) : undefined,
+          html: typeof c.args.html === "string" ? c.args.html : undefined,
+        });
+      },
+    },
+    {
+      name: "create_docx_from_spec",
+      description:
+        'Create a brand-new styled .docx from structured JSON: {"filename":"report.docx","spec":{"title":"…","sections":[{"heading":"…","headingLevel":1,"paragraphs":["…"],"bullets":["…"],"table":{"headers":["…"],"rows":[["…"]]}}]}} — renders clean headings, paragraphs, bullet lists and tables with a download card.',
+      parametersSchema: obj(
+        {
+          filename: { type: "string" },
+          spec: { type: "object", description: "{title, sections:[{heading, headingLevel, paragraphs, bullets, table}]}" },
+        },
+        ["spec"],
+      ),
+      requiresLocalBrain: false,
+      requiresApproval: false,
+      enabled: () => true,
+      describeCall: (a) => `Create docx ${base(a.filename ?? (a.spec as { title?: string })?.title ?? "document")}`,
+      run: async (c) => {
+        return attachments!.createDocx({
+          filename: c.args.filename ? String(c.args.filename) : undefined,
+          spec: (c.args.spec ?? {}) as never,
         });
       },
     },

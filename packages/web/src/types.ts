@@ -155,6 +155,11 @@ export interface FileCard {
   afterText?: string;
   /** Original on-disk path for in-place edits — powers "Reveal in Finder". */
   revealPath?: string;
+  /** PDF pipeline — structural (vector-preserving) or reflow. */
+  mode?: string;
+  /** Inline before/after PDF preview endpoints. */
+  beforeUrl?: string;
+  afterUrl?: string;
 }
 
 export interface SubagentArtifact {
@@ -352,13 +357,17 @@ export type CrewEvent =
 
 /** Rich artifact payload for the Workbench "Preview & Diff" tab. */
 export interface PreviewPayload {
-  kind: string; // "docx-diff" | "code" | "markdown"
+  kind: string; // "docx-diff" | "pdf-diff" | "code" | "markdown"
   path?: string;
   backupPath?: string;
   beforeText?: string;
   afterText?: string;
   title?: string;
   content?: string;
+  /** Inline before/after PDF viewer endpoints. */
+  beforeUrl?: string;
+  afterUrl?: string;
+  mode?: string;
 }
 
 /** One declared input field on a skill (rendered as a form control). */

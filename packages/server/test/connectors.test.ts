@@ -162,8 +162,8 @@ describe("LocalMacTools — .docx tools", () => {
     const r = await docTools.execute({ name: "read_word_doc", args: { path: docxPath } });
     expect(r.ok).toBe(true);
     expect(r.result).toContain("Hello Draft World");
-    expect(r.result).toContain("[0]");
-    expect(r.result).toContain("[1] Second paragraph");
+    expect(r.result).toContain("[P1]");
+    expect(r.result).toContain("[P2] Second paragraph");
   });
 
   it("edit_word_doc replaces across runs, backs up, and stays a valid docx", async () => {
@@ -176,7 +176,7 @@ describe("LocalMacTools — .docx tools", () => {
       },
     });
     expect(r.ok).toBe(true);
-    expect(r.result).toContain("1 replacement");
+    expect(r.result).toContain('"Draft World" → "Final World" in P1');
 
     // Backup of the original exists under the backups dir.
     const backups = fs.readdirSync(backupDir).filter((f) => f.endsWith("report.docx"));
@@ -241,7 +241,7 @@ describe("LocalMacTools — .docx tools", () => {
       args: { path: docxPath, replacements: [{ old: "Second paragraph", new: "Final paragraph" }] },
     });
     expect(r.ok).toBe(true);
-    expect(r.result).toContain("1 replacement");
+    expect(r.result).toContain('"Second paragraph" → "Final paragraph" in P2');
   });
 
   it("fails loudly on zero-match replacements — no file_ready, file untouched", async () => {

@@ -594,13 +594,17 @@ export function App() {
   const uploadAttachment = useCallback((file: File) => api.uploadFile(file), []);
 
   const viewDiff = useCallback((file: import("./types").FileCard) => {
+    const isPdf = file.filename.toLowerCase().endsWith(".pdf") && (file.beforeUrl || file.afterUrl);
     setPreviews((ps) => [
       ...ps,
       {
-        kind: "docx-diff",
+        kind: isPdf ? "pdf-diff" : "docx-diff",
         title: file.filename,
         beforeText: file.beforeText ?? "",
         afterText: file.afterText ?? "",
+        beforeUrl: file.beforeUrl,
+        afterUrl: file.afterUrl,
+        mode: file.mode,
       },
     ]);
     setPaneTab("preview");

@@ -217,8 +217,34 @@ export function PreviewCard({
           )}
         </div>
       </div>
-      <div className="min-h-0 overflow-y-auto px-3 py-2">
-        {preview.kind === "docx-diff" && preview.beforeText !== undefined && preview.afterText !== undefined ? (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-2">
+        {preview.kind === "pdf-diff" && preview.beforeUrl && preview.afterUrl ? (
+          <div className="flex h-full min-h-[420px] flex-col gap-2">
+            {preview.mode && (
+              <p className="shrink-0 text-[10px] uppercase tracking-wide text-zinc-400">
+                {preview.mode === "reflow"
+                  ? "Reflow rewrite — layout rebuilt as print-ready HTML"
+                  : "Structural edit — original vector layout preserved"}
+              </p>
+            )}
+            <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700">
+                <p className="shrink-0 border-b border-zinc-200 bg-zinc-50 px-2 py-1 text-[10px] font-semibold text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-400">
+                  Before
+                </p>
+                <iframe title="PDF before" src={preview.beforeUrl} className="min-h-0 flex-1 bg-white" />
+              </div>
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-emerald-300 dark:border-emerald-700">
+                <p className="shrink-0 border-b border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 dark:border-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  After
+                </p>
+                <iframe title="PDF after" src={preview.afterUrl} className="min-h-0 flex-1 bg-white" />
+              </div>
+            </div>
+          </div>
+        ) : (preview.kind === "docx-diff" || preview.kind === "pdf-diff") &&
+          preview.beforeText !== undefined &&
+          preview.afterText !== undefined ? (
           <div className="font-mono text-[11px] leading-relaxed">
             {diffLines(preview.beforeText, preview.afterText).map((r, i) => (
               <div
@@ -236,7 +262,7 @@ export function PreviewCard({
                 <span className="mr-2 inline-block w-3 select-none text-zinc-400">
                   {r.type === "add" ? "+" : r.type === "del" ? "−" : " "}
                 </span>
-                {r.text || " "}
+                {r.text || " "}
               </div>
             ))}
           </div>
