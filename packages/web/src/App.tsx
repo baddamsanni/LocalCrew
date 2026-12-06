@@ -6,6 +6,11 @@ import { SettingsModal } from "./components/SettingsModal";
 import { Workspace } from "./components/Workspace";
 import type {
   AppSettings,
+  BoardMission,
+  BoardSnapshot,
+  BoardTask,
+  BuilderAgent,
+  BuilderPresetInfo,
   ChatAgent,
   ChatSessionMeta,
   ConnectorState,
@@ -52,6 +57,15 @@ export function App() {
   const [entered, setEntered] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("qa");
+  // ---- Builder team board (durable studio state) ------------------------------
+  const [builderBoard, setBuilderBoard] = useState<BoardSnapshot | null>(null);
+  const [builderMissions, setBuilderMissions] = useState<BoardMission[]>([]);
+  const [builderAgents, setBuilderAgents] = useState<BuilderAgent[]>([]);
+  const [builderPresets, setBuilderPresets] = useState<BuilderPresetInfo[]>([]);
+  const [teamPreset, setTeamPreset] = useState("dev-crew");
+  const [teamBudget, setTeamBudget] = useState(0);
+  /** Live teammate token stream per task id (cleared on teammate_done). */
+  const [liveTaskOutput, setLiveTaskOutput] = useState<Record<string, string>>({});
   const [paneOpen, setPaneOpen] = useState(false);
   const [paneTab, setPaneTab] = useState<"agents" | "preview">("agents");
   const [subagents, setSubagents] = useState<SubagentState[]>([]);
@@ -149,6 +163,9 @@ export function App() {
       api.settings().then(setSettings),
       api.modelSettings().then((r) => setModelSettings(r.settings)).catch(() => undefined),
       api.connectors().then(setConnectors).catch(() => undefined),
+      api.builderPresets().then((r) => setBuilderPresets(r.presets)).catch(() => undefined),
+      api.builderAgents().then((r) => setBuilderAgents(r.agents)).catch(() => undefined),
+      api.builderMissions().then((r) => setBuilderMissions(r.missions)).catch(() => undefined),
     ])
       .then(() => setEntered((e) => e ?? false))
       .catch((e) => setLoadError(String(e)));
@@ -272,6 +289,16 @@ export function App() {
           setConnectors(evt.connectors);
           setConnectorsRefreshKey((k) => k + 1);
           break;
+        case "builder:update":
+          setBuilderBoard(evt.board);
+          setBuilderMissions((ms) => {
+            const i = ms.findIndex((m) => m.id === evt.board.mission.id);
+            if (i === -1) return [evt.board.mission, ...ms];
+            const next = [...ms];
+            next[i] = evt.board.mission;
+            return next;
+          });
+          break;
       }
     });
   }, [mergePersistedMessage, refreshModels, refreshProviders, activeSessionId]);
@@ -382,7 +409,14 @@ export function App() {
       thinkingDismissed.current = false;
       if (lockedMode === "builder") setSubagents([]);
       void streamChat(
-        { prompt, sessionId: lockedSession ?? undefined, mode: lockedMode, attachmentIds: atts?.map((a) => a.attachmentId) },
+        {
+          prompt,
+          sessionId: lockedSession ?? undefined,
+          mode: lockedMode,
+          attachmentIds: atts?.map((a) => a.attachmentId),
+          teamPreset: lockedMode === "builder" ? teamPreset : undefined,
+          tokenBudget: lockedMode === "builder" && teamBudget > 0 ? teamBudget : undefined,
+        },
         (evt) => {
         switch (evt.type) {
           case "run:started":
@@ -461,9 +495,39 @@ export function App() {
           case "file_ready":
             updateLiveAgent("assistant", (it) => ({ ...it, files: [...(it.files ?? []), evt.file] }));
             break;
+          case "board_update":
+            setBuilderBoard(evt.board);
+            setPaneOpen(true);
+            setBuilderMissions((ms) => {
+              const i = ms.findIndex((m) => m.id === evt.board.mission.id);
+              if (i === -1) return [evt.board.mission, ...ms];
+              const next = [...ms];
+              next[i] = evt.board.mission;
+              return next;
+            });
+            break;
+          case "memory_write":
+            // Memory tab stays live — pull the freshest snapshot.
+            void api.builderBoard(evt.missionId).then((r) => setBuilderBoard(r.board)).catch(() => undefined);
+            break;
+          case "teammate_chunk":
+            setLiveTaskOutput((m) => ({ ...m, [evt.taskId]: (m[evt.taskId] ?? "") + evt.text }));
+            break;
+          case "teammate_done":
+            setLiveTaskOutput((m) => {
+              const next = { ...m };
+              delete next[evt.taskId];
+              return next;
+            });
+            break;
+          case "agent_handoff":
+          case "verification_result":
+            break; // board_update carries the authoritative state
           case "run:done":
             setRunning(false);
             setRunStatus(null);
+            setLiveTaskOutput({});
+            if (lockedMode === "builder") void api.builderMissions().then((r) => setBuilderMissions(r.missions)).catch(() => undefined);
             // Drop live bubbles that ended with no text (e.g. builder's plan turn).
             setFeed((f) => f.filter((it) => !(it.kind === "agent" && !it.persisted && it.text.trim() === "")));
             if (evt.outcome === "error") {
@@ -492,7 +556,7 @@ export function App() {
         });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSessionId, mode],
+    [activeSessionId, mode, teamPreset, teamBudget],
   );
 
   /** Stop (■) — aborts the fetch; backend close-event aborts the model too. */
@@ -541,6 +605,36 @@ export function App() {
     ]);
     setPaneTab("preview");
     setPaneOpen(true);
+  }, []);
+
+  // ---- Builder board actions ---------------------------------------------------
+  const overrideBuilderTask = useCallback((taskId: string, action: "retry" | "approve" | "override") => {
+    void api.overrideBuilderTask(taskId, action).then((r) => {
+      if (r.board) setBuilderBoard(r.board);
+      // Retry puts the card back in backlog — auto-resume the mission so it keeps moving.
+      if (action === "retry") {
+        const missionId = r.task.missionId;
+        void api.resumeBuilderMission(missionId).catch(() => undefined);
+      }
+    }).catch(() => undefined);
+  }, []);
+
+  const resumeBuilderMission = useCallback((missionId: string) => {
+    void api.resumeBuilderMission(missionId, teamBudget > 0 ? teamBudget : undefined).catch(() => undefined);
+    void api.builderBoard(missionId).then((r) => setBuilderBoard(r.board)).catch(() => undefined);
+  }, [teamBudget]);
+
+  const selectBuilderMission = useCallback((missionId: string) => {
+    void api.builderBoard(missionId).then((r) => {
+      setBuilderBoard(r.board);
+      setPaneOpen(true);
+    }).catch(() => undefined);
+  }, []);
+
+  const saveBuilderAgent = useCallback(async (agentId: string, prompt: string) => {
+    await api.saveBuilderAgent(agentId, prompt);
+    const r = await api.builderAgents();
+    setBuilderAgents(r.agents);
   }, []);
 
   const restoreBackup = useCallback((path: string, backup?: string) => {
@@ -625,6 +719,21 @@ export function App() {
         paneTab={paneTab}
         subagents={subagents}
         previews={previews}
+        builder={{
+          board: builderBoard,
+          missions: builderMissions,
+          agents: builderAgents,
+          presets: builderPresets,
+          teamPreset,
+          teamBudget,
+          liveOutput: liveTaskOutput,
+          onTeamPreset: setTeamPreset,
+          onTeamBudget: setTeamBudget,
+          onOverrideTask: overrideBuilderTask,
+          onResumeMission: resumeBuilderMission,
+          onSelectMission: selectBuilderMission,
+          onSaveAgent: saveBuilderAgent,
+        }}
         thinkingOpen={thinkingOpen}
         turnSteps={turnSteps}
         turnThinking={turnThinking}

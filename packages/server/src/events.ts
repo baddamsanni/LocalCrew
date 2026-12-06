@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import type { BoardSnapshot } from "./builder/boardDb.js";
 
 /** Events streamed to the web UI over SSE (`GET /api/events`). */
 export type ServerEvent =
@@ -13,7 +14,8 @@ export type ServerEvent =
   | { type: "note:created"; note: NoteMetaPayload }
   | { type: "provider:updated"; providers: ProviderInfoPayload[] }
   | { type: "approval:resolved"; approvalId: string; approved: boolean }
-  | { type: "connector:updated"; connectors: ConnectorStatePayload };
+  | { type: "connector:updated"; connectors: ConnectorStatePayload }
+  | { type: "builder:update"; missionId: string; board: BoardSnapshot };
 
 export interface ConnectorStatePayload {
   telegram: {

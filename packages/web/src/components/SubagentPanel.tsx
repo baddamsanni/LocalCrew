@@ -163,7 +163,7 @@ function diffLines(before: string, after: string): DiffRow[] {
 }
 
 /** One preview card: docx diff or rendered markdown/code. */
-function PreviewCard({
+export function PreviewCard({
   preview,
   onOpenFile,
   onRestore,

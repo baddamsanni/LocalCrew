@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { runChat, type CrewEvent, type SubagentArtifact } from "../src/orchestrator/orchestrator.js";
+import { BoardDb } from "../src/builder/boardDb.js";
 import type { Mode } from "../src/orchestrator/prompts.js";
 import type { LLMProvider, TurnOptions } from "../src/providers/types.js";
 
@@ -9,46 +10,57 @@ class FakeProvider implements LLMProvider {
   label = "Fake";
   modelName = "fake-model";
 
-  constructor(private planJson: string | null) {}
+  constructor(
+    private planJson: string | null,
+    private opts: { work?: string; verdict?: string } = {},
+  ) {}
 
   isReady = () => true;
   readyHint = () => undefined;
 
   async generateTurn(opts: TurnOptions): Promise<string> {
     const sys = opts.systemPrompt;
-    const out = sys.includes("ONLY a JSON object")
+    const out = sys.includes("TEAM LEAD")
       ? (this.planJson ?? "not json")
-      : sys.includes("polished deliverable")
-        ? "POLISHED: verified final artifact"
-        : sys.includes("Architect/Planner")
-          ? "SPEC: outline + risks"
-          : sys.includes("Executor/Maker")
-            ? "DRAFT: core artifact"
-            : sys.includes("step by step")
-              ? "AGENT: direct answer"
-              : "QA: hi there! how can I help";
+      : sys.includes("Respond ONLY with the verdict JSON")
+        ? (this.opts.verdict ?? '{"verdict":"pass","reason":"verified"}')
+        : sys.includes('on mission "')
+          ? (this.opts.work ?? "WORK: assignment done\nSUMMARY: completed the task")
+          : sys.includes("step by step")
+            ? "AGENT: direct answer"
+            : "QA: hi there! how can I help";
     if (opts.onToken) for (const ch of out.split(" ")) opts.onToken(ch + " ");
     return out;
   }
 }
 
 const GOOD_PLAN = JSON.stringify({
+  intent: "build",
   needsClarification: false,
-  title: "Launch landing page",
-  tags: ["web"],
-  subtasks: [
-    { subagent: "architect", title: "Map structure" },
-    { subagent: "executor", title: "Write copy" },
-    { subagent: "reviewer", title: "Polish" },
+  title: "Launch mission",
+  constraints: ["keep it verifiable"],
+  tasks: [
+    { title: "Research the goal", assignee: "researcher" },
+    { title: "Build the deliverable", assignee: "builder" },
+    { title: "Verify the result", assignee: "reviewer" },
   ],
 });
 
-const CLARIFY_PLAN = JSON.stringify({ needsClarification: true, question: "Which audience?", title: "", subtasks: [] });
+const CLARIFY_PLAN = JSON.stringify({
+  intent: "build",
+  needsClarification: true,
+  question: "Which audience?",
+  title: "",
+  constraints: [],
+  tasks: [],
+});
 
 function harness(provider: LLMProvider, mode: Mode = "builder") {
   const events: CrewEvent[] = [];
   const messages: Array<{ agent: string; content: string }> = [];
   const artifacts: SubagentArtifact[] = [];
+  // Isolated in-memory board — never touches ~/.localcrew/board.db.
+  const boardDb = new BoardDb(":memory:");
   const run = (prompt = "build a landing page") =>
     runChat({
       sessionId: "s1",
@@ -60,8 +72,9 @@ function harness(provider: LLMProvider, mode: Mode = "builder") {
       emit: (e) => events.push(e),
       recordMessage: (agent, content) => messages.push({ agent, content }),
       recordArtifact: (a) => artifacts.push(a),
+      builder: mode === "builder" ? { boardDb } : undefined,
     });
-  return { events, messages, artifacts, run };
+  return { events, messages, artifacts, boardDb, run };
 }
 
 describe("runChat — qa mode", () => {
@@ -90,29 +103,34 @@ describe("runChat — agent mode", () => {
   });
 });
 
-describe("runChat — builder mode", () => {
-  it("dispatches architect → executor → reviewer with streamed artifacts", async () => {
-    const { events, messages, artifacts, run } = harness(new FakeProvider(GOOD_PLAN));
+describe("runChat — builder mode (board engine)", () => {
+  it("runs a durable board mission: handoffs, teammate turns, verified done cards", async () => {
+    const { events, messages, artifacts, boardDb, run } = harness(new FakeProvider(GOOD_PLAN));
     const result = await run();
 
     expect(result.outcome).toBe("completed");
-    expect(result.deliverable).toContain("POLISHED");
+    expect(result.missionId).toBeTruthy();
+    expect(result.deliverable).toContain("completed the task");
 
-    // Assignment header events precede chunks; all 3 sub-agents done.
-    const assigned = events.filter((e) => e.type === "subagent_assigned").map((e) => (e as { subagent: string }).subagent);
-    expect(assigned).toEqual(["architect", "executor", "reviewer"]);
-    const done = events.filter((e) => e.type === "subagent_done").map((e) => (e as { subagent: string }).subagent);
-    expect(done).toEqual(["architect", "executor", "reviewer"]);
-    expect(events.filter((e) => e.type === "subagent_chunk" && (e as { subagent: string }).subagent === "executor").length).toBeGreaterThan(0);
+    // Board events streamed: updates, handoffs, teammate output, verdicts.
+    expect(events.some((e) => e.type === "board_update")).toBe(true);
+    const handoffs = events.filter((e) => e.type === "agent_handoff");
+    expect(handoffs.length).toBe(3);
+    expect(events.filter((e) => e.type === "teammate_done").length).toBe(3);
+    const verdicts = events.filter((e) => e.type === "verification_result") as Array<{ passed: boolean }>;
+    expect(verdicts.length).toBe(3);
+    expect(verdicts.every((v) => v.passed)).toBe(true);
 
-    // Artifacts persisted in order; main chat gets one final deliverable.
-    expect(artifacts.map((a) => a.name)).toEqual(["architect", "executor", "reviewer"]);
+    // Every card landed in done; mission marked done.
+    const snap = boardDb.board(result.missionId!)!;
+    expect(snap.tasks.every((t) => t.status === "done")).toBe(true);
+    expect(snap.mission.status).toBe("done");
+    expect(snap.memory.some((m) => m.key === "goal")).toBe(true);
+    expect(snap.memory.some((m) => m.key === "constraints")).toBe(true);
+
+    // Artifacts persisted for the note; main chat gets one final deliverable.
+    expect(artifacts.map((a) => a.name)).toEqual(["executor", "reviewer"]);
     expect(messages.map((m) => m.agent)).toEqual(["builder"]);
-
-    // Progress pills emitted.
-    const statuses = events.filter((e) => e.type === "run:status").map((e) => (e as { label: string }).label);
-    expect(statuses[0]).toContain("breaking down");
-    expect(statuses.some((s) => s.includes("assigning"))).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: "run:done", outcome: "completed" });
   });
 
@@ -124,15 +142,17 @@ describe("runChat — builder mode", () => {
     expect(result.final).toBe("Which audience?");
     expect(messages).toHaveLength(1);
     expect(artifacts).toHaveLength(0);
-    expect(events.some((e) => e.type.startsWith("subagent"))).toBe(false);
+    expect(events.some((e) => e.type === "board_update")).toBe(false);
     expect(events.at(-1)).toMatchObject({ type: "run:done", outcome: "clarify" });
   });
 
-  it("falls back to the canonical 3-way split on non-JSON plans", async () => {
-    const { artifacts, run } = harness(new FakeProvider(null));
+  it("falls back to a default 3-task board on non-JSON plans", async () => {
+    const { boardDb, run } = harness(new FakeProvider(null));
     const result = await run("write a poem about coffee");
     expect(result.outcome).toBe("completed");
-    expect(artifacts.map((a) => a.name)).toEqual(["architect", "executor", "reviewer"]);
+    const snap = boardDb.board(result.missionId!)!;
+    expect(snap.tasks).toHaveLength(3);
+    expect(snap.tasks.every((t) => t.status === "done")).toBe(true);
   });
 
   it("errors cleanly when the provider is not ready", async () => {
@@ -171,7 +191,7 @@ describe("runChat — intent guardrails", () => {
   });
 
   it("honors the model's own chat intent in the plan JSON", async () => {
-    const chatPlan = JSON.stringify({ intent: "chat", needsClarification: false, title: "", tags: [], subtasks: [] });
+    const chatPlan = JSON.stringify({ intent: "chat", needsClarification: false, title: "", constraints: [], tasks: [] });
     const { artifacts, run } = harness(new FakeProvider(chatPlan), "builder");
     const result = await run("tell me something interesting");
     expect(result.conversational).toBe(true);
@@ -182,24 +202,28 @@ describe("runChat — intent guardrails", () => {
     const { artifacts, run } = harness(new FakeProvider(GOOD_PLAN), "builder");
     const result = await run("create a launch checklist for a coffee subscription");
     expect(result.conversational).toBeUndefined();
-    expect(artifacts.map((a) => a.name)).toEqual(["architect", "executor", "reviewer"]);
+    expect(artifacts.length).toBeGreaterThan(0);
+    expect(artifacts.at(-1)!.name).toBe("reviewer");
   });
 });
 
-describe("runChat — empty sub-agent output", () => {
-  it("surfaces an error instead of marking an empty response Done", async () => {
-    class EmptyExecutor extends FakeProvider {
+describe("runChat — empty teammate output", () => {
+  it("routes a silent teammate to needs_you instead of marking it done", async () => {
+    class SilentTeammate extends FakeProvider {
       async generateTurn(opts: Parameters<FakeProvider["generateTurn"]>[0]): Promise<string> {
-        if (opts.systemPrompt.includes("Executor/Maker")) return "  ";
+        if (opts.systemPrompt.includes('on mission "')) return "   ";
         return super.generateTurn(opts);
       }
     }
-    const { events, run } = harness(new EmptyExecutor(GOOD_PLAN));
+    const { boardDb, run } = harness(new SilentTeammate(GOOD_PLAN));
     const result = await run();
-    expect(result.outcome).toBe("error");
-    expect(result.error).toContain("Executor");
-    // Executor never gets a done event.
-    expect(events.some((e) => e.type === "subagent_done" && (e as { subagent: string }).subagent === "executor")).toBe(false);
+    // Orchestrator surfaces a paused-style chat message; the card is needs_you.
+    expect(result.outcome).toBe("completed");
+    const snap = boardDb.board(result.missionId!)!;
+    const stuck = snap.tasks.find((t) => t.status === "needs_you");
+    expect(stuck).toBeTruthy();
+    expect(stuck!.verifyResult).toContain("no output");
+    expect(snap.tasks.some((t) => t.status === "done")).toBe(false);
   });
 });
 

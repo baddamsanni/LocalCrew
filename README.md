@@ -45,12 +45,17 @@ active `LLMProvider`:
 - **Q&A** — one fast conversational turn; no tasks, no notes, no sub-agents.
 - **Agent** — one structured autonomous turn (asks a brief clarifying question
   only if critical info is missing); the deliverable is saved as a Markdown note.
-- **Builder** — the Builder lead emits a grammar/schema-constrained plan
-  (`title`, `tags`, `subtasks`), then dispatches three sequential sub-agents —
-  **Architect** (spec & edge cases) → **Executor** (draft) → **Reviewer**
-  (verify & polish). Sub-agents stream `subagent_assigned` / `subagent_chunk` /
-  `subagent_done` events rendered in the right split-pane; the polished output is
-  posted to the main chat and saved as a Markdown note.
+- **Builder** — a durable, board-driven team studio: the Team Lead decomposes
+  the request into a mission on a persistent SQLite board (`~/.localcrew/board.db`),
+  specialist teammates (Researcher / Builder / Reviewer) claim cards atomically,
+  share `team_memory`, and every card passes a Reviewer verification gate before
+  Done — failures become **Needs You** cards with Retry / Approve / Override.
+  Guardrails are enforced in code (depth ≤ 2, fan-out ≤ 6, ≤ 12 tasks, token
+  budget auto-pause). The right pane shows a live 4-tab Team Board (Kanban /
+  Thinking / Memory / Teammates with 1-on-1 chat) across three presets — Dev
+  Crew, Research Squad, Everyday Ops. Missions survive restarts and resume via
+  `POST /api/builder/missions/:id/resume`; the polished output is posted to the
+  main chat and saved as a Markdown note.
 
 Durable artifacts (messages, tasks, chats, notes) go over the `GET /api/events` bus.
 

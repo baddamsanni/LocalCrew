@@ -38,7 +38,12 @@ before the abort is still flushed so downloads aren't lost.
 | `run:status` | `label` | live activity pills ("Scanning ~/Downloads…") |
 | `agent:status` | `agent, status` | thinking / writing / done |
 | `agent:token` | `agent, text` | one LLM token delta — never buffered |
-| `subagent_assigned` / `subagent_chunk` / `subagent_done` | `subagent, title, text` | Builder's Architect/Executor/Reviewer |
+| `subagent_assigned` / `subagent_chunk` / `subagent_done` | `subagent, title, text` | legacy sub-agent stream (agent mode helpers) |
+| `board_update` | `missionId, board` | full durable board snapshot after every mutation |
+| `agent_handoff` | `missionId, agent, taskId, title` | a teammate claimed a board card |
+| `teammate_chunk` / `teammate_done` | `missionId, agent, taskId, text/output` | live teammate streaming inside the run |
+| `memory_write` | `missionId, key, authorAgent` | shared `team_memory` fact written |
+| `verification_result` | `missionId, taskId, passed, reason` | Reviewer verdict per card |
 | `approval_required` | `approval{id, tool, summary, detail}` | mutating tool paused — see Approvals |
 | `preview` | `preview{kind, path?, backupPath?, beforeText?, afterText?, content?}` | Workbench "Preview & Diff" payload |
 | `file_ready` | `file{fileId, filename, sizeBytes, downloadUrl, diffSummary?, beforeText?, afterText?, revealPath?}` | edit produced a downloadable file card |
@@ -58,8 +63,21 @@ clocks, so later events can never overwrite earlier bubbles.
 
 - **Q&A** — single conversational turn, no task plumbing.
 - **Agent** — one autonomous turn with the tool loop enabled.
-- **Builder** — plan JSON → Architect (spec) → Executor (draft) → Reviewer
-  (polish), each streamed into the Workbench.
+- **Builder** — durable board-driven team studio (`builder/builderEngine.ts`
+  over `builder/boardDb.ts`, a SQLite coordination plane at
+  `~/.localcrew/board.db`). The Team Lead decomposes the prompt into a
+  `mission` + `tasks` + shared `team_memory`; teammates claim cards with an
+  atomic conditional `UPDATE` (never double-claimed) and stream
+  `teammate_chunk` events. Code-enforced limits: delegation depth ≤ 2,
+  fan-out ≤ 6 per parent, ≤ 12 lifetime tasks per mission, and a token
+  budget (warn at 80 %, auto-pause at 100 %). Every card passes a
+  verification gate — an optional `verifyCmd` (local brain only) plus a
+  fresh read-only Reviewer verdict against `team_memory` constraints —
+  before `done`; failures route the card to `needs_you` where the user can
+  Retry / Approve / Override (`POST /api/builder/tasks/:id/override`).
+  Missions survive restarts and resume via `POST /api/builder/missions/:id/resume`.
+  Team presets live in `builder/presets.ts` (Dev Crew / Research Squad /
+  Everyday Ops) with per-agent prompt overrides via `PUT /api/builder/agents/:id`.
 
 `toolTurn` streams tokens live while withholding the last 7 chars so a
 `<<tool:…>>` marker split across chunks never leaks. Detected markers run

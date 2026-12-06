@@ -120,6 +120,12 @@ describe("tool markers", () => {
     expect(parseToolCalls(text)).toEqual([{ name: "list_or_count_files", args: { directory: "/tmp" } }]);
     expect(stripToolMarkers(text)).toBe("answer  done");
   });
+
+  it("parses the <<tool:name:{json}>> colon variant the board engine's own docs taught", () => {
+    const text = 'Working on it.\n<<tool:web_search:{"query":"fts5 features"}>>';
+    expect(parseToolCalls(text)).toEqual([{ name: "web_search", args: { query: "fts5 features" } }]);
+    expect(stripToolMarkers(text)).toBe("Working on it.");
+  });
 });
 
 describe("LocalMacTools — .docx tools", () => {

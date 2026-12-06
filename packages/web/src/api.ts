@@ -130,6 +130,25 @@ export const api = {
   tasks: () => fetch("/api/tasks").then(json<{ tasks: Task[] }>),
   messages: () => fetch("/api/messages").then(json<{ messages: AgentMessage[] }>),
 
+  // ---- Builder team board -----------------------------------------------------
+  builderPresets: () => fetch("/api/builder/presets").then(json<{ presets: import("./types").BuilderPresetInfo[] }>),
+  builderAgents: () => fetch("/api/builder/agents").then(json<{ agents: import("./types").BuilderAgent[] }>),
+  saveBuilderAgent: (agentId: string, prompt: string) =>
+    fetch(`/api/builder/agents/${encodeURIComponent(agentId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    }).then(json<{ ok: boolean }>),
+  chatBuilderAgent: (agentId: string, message: string) =>
+    post<{ reply: string }>(`/api/builder/agents/${encodeURIComponent(agentId)}/chat`, { message }),
+  builderMissions: () => fetch("/api/builder/missions").then(json<{ missions: import("./types").BoardMission[] }>),
+  builderBoard: (missionId: string) =>
+    fetch(`/api/builder/missions/${encodeURIComponent(missionId)}/board`).then(json<{ board: import("./types").BoardSnapshot }>),
+  overrideBuilderTask: (taskId: string, action: "retry" | "approve" | "override") =>
+    post<{ ok: boolean; task: import("./types").BoardTask; board: import("./types").BoardSnapshot }>(`/api/builder/tasks/${encodeURIComponent(taskId)}/override`, { action }),
+  resumeBuilderMission: (missionId: string, tokenBudget?: number) =>
+    post<{ ok: boolean; missionId: string }>(`/api/builder/missions/${encodeURIComponent(missionId)}/resume`, { tokenBudget }),
+
   uploadFile: (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -142,7 +161,7 @@ export const api = {
  * 3-agent orchestrator. `onEvent` fires per CrewEvent; resolves on stream end.
  */
 export async function streamChat(
-  body: { prompt: string; sessionId?: string; mode?: string; attachmentIds?: string[] },
+  body: { prompt: string; sessionId?: string; mode?: string; attachmentIds?: string[]; teamPreset?: string; tokenBudget?: number },
   onEvent: (evt: CrewEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {

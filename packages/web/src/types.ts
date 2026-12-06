@@ -310,7 +310,8 @@ export type ServerEvent =
   | { type: "note:created"; note: NoteMeta }
   | { type: "provider:updated"; providers: ProviderInfo[] }
   | { type: "approval:resolved"; approvalId: string; approved: boolean }
-  | { type: "connector:updated"; connectors: ConnectorState };
+  | { type: "connector:updated"; connectors: ConnectorState }
+  | { type: "builder:update"; missionId: string; board: BoardSnapshot };
 
 /** One live action row in the Thinking & Actions drawer. */
 export interface ActionStep {
@@ -340,6 +341,13 @@ export type CrewEvent =
     }
   | { type: "preview"; runId: string; preview: PreviewPayload }
   | { type: "file_ready"; runId: string; file: FileCard }
+  // ---- Builder board events -------------------------------------------------
+  | { type: "board_update"; runId: string; missionId: string; board: BoardSnapshot }
+  | { type: "agent_handoff"; runId: string; missionId: string; agent: string; taskId: string; title: string }
+  | { type: "memory_write"; runId: string; missionId: string; key: string; authorAgent: string }
+  | { type: "verification_result"; runId: string; missionId: string; taskId: string; passed: boolean; reason?: string }
+  | { type: "teammate_chunk"; runId: string; missionId: string; agent: string; taskId: string; text: string }
+  | { type: "teammate_done"; runId: string; missionId: string; agent: string; taskId: string; output: string }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
 /** Rich artifact payload for the Workbench "Preview & Diff" tab. */
@@ -397,6 +405,85 @@ export interface SubagentState {
   title: string;
   status: "queued" | "working" | "done";
   output: string;
+}
+
+// ---- Builder board (durable team studio) ------------------------------------
+
+export type BoardTaskStatus = "needs_you" | "backlog" | "in_progress" | "review" | "done" | "failed";
+export type BoardAssignee = "lead" | "researcher" | "builder" | "reviewer";
+
+export interface BoardMission {
+  id: string;
+  title: string;
+  teamPreset: string;
+  status: "active" | "paused" | "needs_you" | "done" | "failed";
+  tokenBudget: number;
+  tokensUsed: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BoardTask {
+  id: string;
+  missionId: string;
+  parentTaskId: string | null;
+  title: string;
+  description: string;
+  assignee: BoardAssignee;
+  status: BoardTaskStatus;
+  depth: number;
+  verifyCmd: string | null;
+  verifyResult: string | null;
+  outputSummary: string | null;
+  claimedBy: string | null;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemory {
+  id: number;
+  missionId: string;
+  key: string;
+  value: string;
+  authorAgent: string;
+  createdAt: string;
+}
+
+export interface BoardAuditEvent {
+  id: number;
+  missionId: string;
+  taskId: string | null;
+  agent: string | null;
+  type: string;
+  payloadJson: string;
+  createdAt: string;
+}
+
+export interface BoardSnapshot {
+  mission: BoardMission;
+  tasks: BoardTask[];
+  memory: TeamMemory[];
+  events: BoardAuditEvent[];
+}
+
+export interface BuilderPresetInfo {
+  id: string;
+  label: string;
+  description: string;
+  agents: Array<{ id: string; role: BoardAssignee; label: string; blurb: string; tools: string[] }>;
+}
+
+export interface BuilderAgent {
+  id: string;
+  presetId: string;
+  role: BoardAssignee;
+  label: string;
+  blurb: string;
+  tools: string[];
+  systemPrompt: string;
+  defaultPrompt?: string;
+  custom: boolean;
 }
 
 /** Items rendered in the chat feed. `seq` is the monotonic render order. */

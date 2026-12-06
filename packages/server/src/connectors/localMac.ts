@@ -662,7 +662,9 @@ function markerSpans(text: string): Array<{ start: number; end: number; name: st
   for (const m of text.matchAll(MARKER_HEAD_RE)) {
     const name = m[1] ?? m[2];
     const brace = text.indexOf("{", m.index + m[0].length);
-    if (brace === -1 || text.slice(m.index + m[0].length, brace).trim() !== "") continue;
+    if (brace === -1) continue;
+    // Small models emit both `<<tool:name {json}>>` and `<<tool:name:{json}>>`.
+    if (!/^\s*:?\s*$/.test(text.slice(m.index + m[0].length, brace))) continue;
     const json = balancedJson(text, brace);
     if (!json) continue;
     let end = brace + json.length;

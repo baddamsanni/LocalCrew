@@ -1,4 +1,4 @@
-import { Brain, FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X, Zap } from "lucide-react";
+import { Brain, FileText, KanbanSquare, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X, Zap } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type {
@@ -19,6 +19,10 @@ import type {
   Skill,
   SubagentState,
   Task,
+  BoardMission,
+  BoardSnapshot,
+  BuilderAgent,
+  BuilderPresetInfo,
 } from "../types";
 import { ChatFeed } from "./ChatFeed";
 import { ConnectorsView } from "./ConnectorsView";
@@ -27,6 +31,7 @@ import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
 import { Rail, type NavView } from "./Rail";
 import { interpolatePrompt, SkillsModal } from "./SkillsModal";
+import { BuilderPanel } from "./BuilderPanel";
 import { SubagentPanel } from "./SubagentPanel";
 import { ThinkingPanel } from "./ThinkingPanel";
 
@@ -62,6 +67,22 @@ export interface WorkspaceProps {
   turnSteps: ActionStep[];
   turnThinking: string;
   onToggleThinking: (open: boolean) => void;
+  /** Builder team-board state + actions (Clawboo-style studio). */
+  builder?: {
+    board: BoardSnapshot | null;
+    missions: BoardMission[];
+    agents: BuilderAgent[];
+    presets: BuilderPresetInfo[];
+    teamPreset: string;
+    teamBudget: number;
+    liveOutput: Record<string, string>;
+    onTeamPreset: (id: string) => void;
+    onTeamBudget: (n: number) => void;
+    onOverrideTask: (taskId: string, action: "retry" | "approve" | "override") => void;
+    onResumeMission: (missionId: string) => void;
+    onSelectMission: (missionId: string) => void;
+    onSaveAgent: (agentId: string, prompt: string) => Promise<void>;
+  };
   cloud: CloudCfg;
   onModeChange: (m: Mode) => void;
   onTogglePane: () => void;
@@ -156,7 +177,7 @@ function RamPill({ stats }: { stats: HardwareStats }) {
 const MODE_PLACEHOLDER: Record<Mode, string> = {
   qa: "Ask anything…",
   agent: "Give the agent a task…",
-  builder: "Describe what to build — 3 sub-agents will work in the side pane",
+  builder: "Describe the mission — your team decomposes it onto a live board",
 };
 
 const UPLOAD_RE = /\.(pdf|docx|txt|md)$/i;
@@ -374,6 +395,21 @@ export function Workspace(props: WorkspaceProps) {
 
               <div className="shrink-0 px-4 pb-4">
                 <div className="mx-auto max-w-3xl">
+                  {props.mode === "builder" && !props.paneOpen && props.builder?.board && (
+                    <div className="mb-2 flex justify-center">
+                      <button
+                        onClick={props.onTogglePane}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-white px-3 py-1 text-[11px] text-indigo-600 shadow-sm hover:border-indigo-400 dark:border-indigo-500/40 dark:bg-zinc-900 dark:text-indigo-300"
+                      >
+                        <KanbanSquare size={12} />
+                        View Board
+                        {(() => {
+                          const n = props.builder!.board!.tasks.filter((t) => t.status === "needs_you" || t.status === "failed").length;
+                          return n > 0 ? ` (${n} need${n === 1 ? "s" : ""} you)` : "";
+                        })()}
+                      </button>
+                    </div>
+                  )}
                   {!props.thinkingOpen && (props.turnThinking.length > 0 || props.turnSteps.length > 0) && (
                     <div className="mb-2 flex justify-center">
                       <button
@@ -447,6 +483,32 @@ export function Workspace(props: WorkspaceProps) {
                     <div className="flex items-center justify-between px-2 pb-2">
                       <div className="flex items-center gap-1">
                         <ModeToggle mode={props.mode} onChange={props.onModeChange} />
+                        {props.mode === "builder" && props.builder && props.builder.presets.length > 0 && (
+                          <select
+                            value={props.builder.teamPreset}
+                            onChange={(e) => props.builder!.onTeamPreset(e.target.value)}
+                            disabled={props.running}
+                            className="max-w-28 rounded-lg border border-zinc-200 bg-white px-1.5 py-1 text-[10.5px] text-zinc-600 outline-none hover:border-indigo-300 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                            title="Team preset for the next Builder mission"
+                          >
+                            {props.builder.presets.map((p) => (
+                              <option key={p.id} value={p.id}>{p.label}</option>
+                            ))}
+                          </select>
+                        )}
+                        {props.mode === "builder" && props.builder && (
+                          <input
+                            type="number"
+                            min={0}
+                            step={10000}
+                            value={props.builder.teamBudget || ""}
+                            onChange={(e) => props.builder!.onTeamBudget(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                            disabled={props.running}
+                            placeholder="budget"
+                            className="w-16 rounded-lg border border-zinc-200 bg-white px-1.5 py-1 text-[10.5px] text-zinc-600 outline-none placeholder:text-zinc-400 hover:border-indigo-300 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                            title="Mission token budget (0 = unlimited) — warns at 80%, auto-pauses at 100%"
+                          />
+                        )}
                         <input
                           ref={fileInput}
                           type="file"
@@ -523,14 +585,34 @@ export function Workspace(props: WorkspaceProps) {
 
             {showPane && (
               <div className="w-1/2 shrink-0 border-l border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/40">
-                <SubagentPanel
-                  subagents={props.subagents}
-                  previews={props.previews}
-                  tab={props.paneTab}
-                  onTab={props.onPaneTab}
-                  onOpenFile={props.onOpenFile}
-                  onRestore={props.onRestoreBackup}
-                />
+                {props.mode === "builder" && props.builder ? (
+                  <BuilderPanel
+                    board={props.builder.board}
+                    missions={props.builder.missions}
+                    agents={props.builder.agents}
+                    liveOutput={props.builder.liveOutput}
+                    previews={props.previews}
+                    steps={props.turnSteps}
+                    thinking={props.turnThinking}
+                    running={props.running}
+                    onOverride={props.builder.onOverrideTask}
+                    onResume={props.builder.onResumeMission}
+                    onSelectMission={props.builder.onSelectMission}
+                    onSaveAgent={props.builder.onSaveAgent}
+                    onOpenFile={props.onOpenFile}
+                    onRestore={props.onRestoreBackup}
+                    onClosePane={props.onTogglePane}
+                  />
+                ) : (
+                  <SubagentPanel
+                    subagents={props.subagents}
+                    previews={props.previews}
+                    tab={props.paneTab}
+                    onTab={props.onPaneTab}
+                    onOpenFile={props.onOpenFile}
+                    onRestore={props.onRestoreBackup}
+                  />
+                )}
               </div>
             )}
           </div>

@@ -29,6 +29,9 @@ import { builtinSpecs, ToolRegistry, type ToolSpec } from "./tools/registry.js";
 import { runConnectorTurn } from "./connectors/runner.js";
 import { TelegramBridge } from "./connectors/telegram.js";
 import { runChat, type ActionStep, type CrewEvent } from "./orchestrator/orchestrator.js";
+import { getBoardDb } from "./builder/boardDb.js";
+import { BuilderEngine } from "./builder/builderEngine.js";
+import { listAgents, listPresets, resolveAgent } from "./builder/presets.js";
 import type { ChatAgent, Mode } from "./orchestrator/prompts.js";
 import { ensureDirs, HOME_DIR, MODELS_DIR } from "./paths.js";
 import { LocalBrainIndex } from "./rag/localIndex.js";
@@ -1338,13 +1341,146 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return reply;
   });
 
+  // ---- Builder: durable team board (Clawboo-style studio) -----------------------
+
+  /** Push a fresh board snapshot onto the global SSE bus. */
+  const emitBuilderUpdate = (missionId: string) => {
+    const snap = getBoardDb().board(missionId);
+    if (snap) emitEvent({ type: "builder:update", missionId, board: snap });
+  };
+
+  app.get("/api/builder/presets", async () => ({ presets: listPresets() }));
+
+  app.get("/api/builder/agents", async () => ({
+    agents: listAgents().map((a) => ({
+      id: a.id,
+      presetId: a.presetId,
+      role: a.role,
+      label: a.label,
+      blurb: a.blurb,
+      tools: a.tools,
+      systemPrompt: a.systemPrompt,
+      defaultPrompt: a.prompt,
+      custom: a.systemPrompt !== a.prompt,
+    })),
+  }));
+
+  app.put<{ Params: { agentId: string }; Body: { prompt?: string } }>(
+    "/api/builder/agents/:agentId",
+    async (req, reply) => {
+      const agent = resolveAgent(req.params.agentId);
+      if (!agent) return reply.code(404).send({ error: `Unknown builder agent "${req.params.agentId}"` });
+      const prompt = req.body?.prompt?.trim();
+      if (!prompt) return reply.code(400).send({ error: "prompt is required" });
+      getBoardDb().setAgentPrompt(agent.id, prompt.slice(0, 8000));
+      return { ok: true, agent: { id: agent.id, systemPrompt: prompt } };
+    },
+  );
+
+  /** 1-on-1 chat with a teammate — pure model turn under that agent's persona. */
+  app.post<{ Params: { agentId: string }; Body: { message?: string } }>(
+    "/api/builder/agents/:agentId/chat",
+    async (req, reply) => {
+      const agent = resolveAgent(req.params.agentId);
+      if (!agent) return reply.code(404).send({ error: `Unknown builder agent "${req.params.agentId}"` });
+      const message = req.body?.message?.trim();
+      if (!message) return reply.code(400).send({ error: "message is required" });
+      const provider = providers.active();
+      if (!provider.isReady()) {
+        return reply.code(409).send({ error: provider.readyHint() ?? "Active provider is not ready" });
+      }
+      const today = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+      const text = await provider.generateTurn({
+        systemPrompt: `${agent.systemPrompt}\n\nCurrent date: ${today}. You are chatting 1-on-1 with the user about your role on the team — answer directly and concisely.`,
+        messages: [{ role: "user", content: message }],
+        maxTokens: 1024,
+      });
+      return { reply: text };
+    },
+  );
+
+  app.get("/api/builder/missions", async () => ({ missions: getBoardDb().listMissions() }));
+
+  app.get<{ Params: { id: string } }>("/api/builder/missions/:id/board", async (req, reply) => {
+    const board = getBoardDb().board(req.params.id);
+    if (!board) return reply.code(404).send({ error: "mission not found" });
+    return { board };
+  });
+
+  /** Resolve a needs_you card: retry → back to backlog; approve/override → done. */
+  app.post<{ Params: { id: string }; Body: { action?: string } }>(
+    "/api/builder/tasks/:id/override",
+    async (req, reply) => {
+      const board = getBoardDb();
+      const task = board.getTask(req.params.id);
+      if (!task) return reply.code(404).send({ error: "task not found" });
+      if (task.status !== "needs_you") {
+        return reply.code(409).send({ error: `Task is "${task.status}" — only needs_you cards can be overridden` });
+      }
+      const action = req.body?.action ?? "";
+      if (action === "retry") {
+        board.updateTask(task.id, { status: "backlog", claimedBy: null });
+        board.addEvent({ missionId: task.missionId, taskId: task.id, agent: "user", type: "user_retry" });
+      } else if (action === "approve" || action === "override") {
+        board.transitionTask(task.id, "needs_you", "done", {
+          verifyResult: action === "approve" ? "Approved by user" : "Overridden by user — verification bypassed",
+        });
+        board.addEvent({ missionId: task.missionId, taskId: task.id, agent: "user", type: `user_${action}` });
+      } else {
+        return reply.code(400).send({ error: 'action must be "retry", "approve" or "override"' });
+      }
+      // Mission completes when every card is done.
+      const tasks = board.listTasks(task.missionId);
+      if (tasks.every((t) => t.status === "done") && tasks.length) {
+        board.updateMission(task.missionId, { status: "done" });
+      } else if (board.getMission(task.missionId)?.status === "needs_you" && !tasks.some((t) => t.status === "needs_you")) {
+        board.updateMission(task.missionId, { status: "active" });
+      }
+      emitBuilderUpdate(task.missionId);
+      return { ok: true, task: board.getTask(task.id), board: board.board(task.missionId) };
+    },
+  );
+
+  /** Resume a paused/needs_you mission — runs in the background, board SSE keeps UI live. */
+  app.post<{ Params: { id: string }; Body: { tokenBudget?: number } }>(
+    "/api/builder/missions/:id/resume",
+    async (req, reply) => {
+      const board = getBoardDb();
+      const mission = board.getMission(req.params.id);
+      if (!mission) return reply.code(404).send({ error: "mission not found" });
+      const provider = providers.active();
+      if (!provider.isReady()) {
+        return reply.code(409).send({ error: provider.readyHint() ?? "Active provider is not ready" });
+      }
+      const b = req.body ?? {};
+      if (typeof b.tokenBudget === "number" && b.tokenBudget > 0) {
+        board.updateMission(mission.id, { tokenBudget: Math.floor(b.tokenBudget) });
+      }
+      const runIdRef = { id: `resume-${Date.now()}` };
+      const engine = new BuilderEngine({
+        provider,
+        runId: runIdRef.id,
+        emit: (evt) => {
+          if (evt.type === "board_update") emitBuilderUpdate(evt.missionId);
+        },
+        tools: toolsForTurn(undefined, runIdRef),
+        allowVerifyCmd: localBrainActive(),
+      });
+      void engine
+        .resume(mission.id)
+        .catch((e) => console.error("[builder] resume failed:", e))
+        .finally(() => emitBuilderUpdate(mission.id));
+      return { ok: true, missionId: mission.id };
+    },
+  );
+
   /**
    * Runs one lifecycle mode. The response itself is an SSE stream of
    * run-scoped events (run status, main-chat tokens, sub-agent events for
    * builder mode, run:done); durable artifacts (agent messages, task updates,
    * chat sessions, notes) go over the global /api/events bus.
    */
-  app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string; attachmentIds?: string[] } }>(
+  app.post<{ Body: { prompt?: string; sessionId?: string; mode?: string; attachmentIds?: string[]; teamPreset?: string; tokenBudget?: number } }>(
     "/api/chat/stream",
     async (req, reply) => {
     const prompt = req.body?.prompt?.trim();
@@ -1543,6 +1679,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         recordMessage: say,
         recordArtifact: (a) => {
           workspace.appendArtifact(session!.id, a);
+        },
+        builder: {
+          presetId: typeof req.body?.teamPreset === "string" ? req.body.teamPreset : undefined,
+          tokenBudget: typeof req.body?.tokenBudget === "number" ? req.body.tokenBudget : undefined,
+          // Shell verifyCmd only runs on a local brain — cloud brains get the
+          // read-only Reviewer verdict instead (privacy lock).
+          allowVerifyCmd: localBrainActive(),
         },
       });
 

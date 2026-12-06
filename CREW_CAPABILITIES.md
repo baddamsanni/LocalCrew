@@ -13,11 +13,13 @@ Every prompt in LocalCrew runs through a unified orchestrator with real-time unb
    - Automatically routes file, system, and live-web intents to the active connectors before streaming the answer token-by-token.
 2. **`Agent` Mode (Autonomous Multi-Step Tool Execution)**
    - Plans and executes multi-step workflows across approved local folders, document editors, web scrapers, and external MCP servers with human-in-the-loop approval gates for mutating or outbound actions.
-3. **`Builder` Mode (Single-Model 3-Agent Crew Orchestration)**
-   - Dispatches complex tasks across **three specialized sub-agents** sharing a single loaded model in RAM (swapping role prompts and structured handoffs) while streaming live progress inside the right-side workbench drawer:
-     - **Architect:** Breaks down the user's goal, defines structure and edge cases, and produces the spec every downstream agent builds on.
-     - **Executor:** Drafts the deliverable — writes code, edits `.docx` / `.pdf` documents, produces the working output against the Architect's spec.
-     - **Reviewer:** Verifies accuracy against constraints, polishes the final deliverable, and triggers the structured action notes saved automatically to `workspace/notes/`.
+3. **`Builder` Mode (Durable Board-Driven Team Studio)**
+   - Dispatches complex tasks to a **persistent multi-agent team** coordinated through a SQLite board (`~/.localcrew/board.db`) — missions, tasks, shared team memory, and an audit log survive restarts and resume cleanly:
+     - **Team Lead:** Decomposes the request into a mission plan, writes hard constraints into shared `team_memory`, and delegates concrete cards to specialists.
+     - **Teammates (Researcher / Builder / Reviewer):** Claim cards atomically (no double-work), stream live progress, and write shared facts back to team memory for the whole squad.
+     - **Verification Gate:** Every card must pass a fresh Reviewer check against the recorded constraints (plus an optional shell `verifyCmd` on local brain) before moving to Done — failures surface as **Needs You** cards with Retry / Approve / Override controls.
+     - **Code-Enforced Guardrails:** Delegation depth ≤ 2, fan-out ≤ 6, ≤ 12 lifetime tasks per mission, and a configurable token budget that warns at 80 % and auto-pauses at 100 %.
+   - The right split-pane becomes a **Live Team Board** with four tabs — **Board** (5-column Kanban: Needs You → Backlog → In Progress → Review → Done), **Thinking & Actions**, **Memory** (shared squad facts), and **Teammates** (role cards with editable prompts and 1-on-1 chat). Three team presets ship built-in: **Dev Crew**, **Research Squad**, and **Everyday Ops**.
 
 ---
 

@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type { GbnfJsonSchema } from "node-llama-cpp";
+import type { BoardSnapshot, BoardDb } from "../builder/boardDb.js";
+import { getBoardDb } from "../builder/boardDb.js";
+import { runBuilderMission } from "../builder/builderEngine.js";
 import { parseToolCalls, stripToolMarkers, type LocalMacTools, type ToolCall, type ToolResult } from "../connectors/localMac.js";
 import { cleanSearchQuery, extractUrls } from "../connectors/webBrowser.js";
 import type { ChatMessage } from "../engine.js";
@@ -8,11 +10,8 @@ import type { LLMProvider } from "../providers/types.js";
 import {
   AGENT_BASE,
   AGENT_SYSTEM,
-  BUILDER_PLAN_PROMPT,
   QA_BASE,
   QA_SYSTEM,
-  SUBAGENT_ORDER,
-  SUBAGENT_PROMPTS,
   type ChatAgent,
   type Mode,
   type SubAgent,
@@ -39,6 +38,13 @@ export type CrewEvent =
   | { type: "subagent_assigned"; runId: string; subagent: SubAgent; title: string }
   | { type: "subagent_chunk"; runId: string; subagent: SubAgent; text: string }
   | { type: "subagent_done"; runId: string; subagent: SubAgent }
+  // ---- Builder board events (durable team studio) ------------------------------
+  | { type: "board_update"; runId: string; missionId: string; board: BoardSnapshot }
+  | { type: "agent_handoff"; runId: string; missionId: string; agent: string; taskId: string; title: string }
+  | { type: "memory_write"; runId: string; missionId: string; key: string; authorAgent: string }
+  | { type: "verification_result"; runId: string; missionId: string; taskId: string; passed: boolean; reason?: string }
+  | { type: "teammate_chunk"; runId: string; missionId: string; agent: string; taskId: string; text: string }
+  | { type: "teammate_done"; runId: string; missionId: string; agent: string; taskId: string; output: string }
   | {
       type: "approval_required";
       runId: string;
@@ -66,21 +72,6 @@ export type CrewEvent =
     }
   | { type: "run:done"; runId: string; sessionId: string; outcome: "completed" | "clarify" | "error"; noteFile?: string; error?: string };
 
-export interface Subtask {
-  subagent: SubAgent;
-  title: string;
-  detail?: string;
-}
-
-export interface PlanOutput {
-  intent?: "chat" | "build";
-  needsClarification: boolean;
-  question?: string;
-  title: string;
-  tags: string[];
-  subtasks: Subtask[];
-}
-
 export interface SubagentArtifact {
   name: SubAgent;
   title: string;
@@ -96,6 +87,8 @@ export interface RunResult {
   conversational?: boolean;
   /** Sub-agent artifacts produced in builder mode. */
   artifacts: SubagentArtifact[];
+  /** Durable board mission id (builder mode). */
+  missionId?: string;
   brief?: string;
   deliverable?: string;
   final?: string;
@@ -136,33 +129,11 @@ export interface RunChatOptions {
   recordMessage: (agent: ChatAgent, content: string) => void;
   /** Persist a finished sub-agent artifact (builder mode). */
   recordArtifact?: (a: SubagentArtifact) => void;
+  /** Builder-mode team config: preset selection + mission token budget + shell-verify gate. */
+  builder?: { presetId?: string; tokenBudget?: number; allowVerifyCmd?: boolean; boardDb?: BoardDb };
 }
 
-const PLAN_SCHEMA = {
-  type: "object",
-  properties: {
-    intent: { type: "string", enum: ["chat", "build"] },
-    needsClarification: { type: "boolean" },
-    question: { type: "string" },
-    title: { type: "string" },
-    tags: { type: "array", items: { type: "string" } },
-    subtasks: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          subagent: { type: "string", enum: SUBAGENT_ORDER },
-          title: { type: "string" },
-          detail: { type: "string" },
-        },
-        required: ["subagent", "title"],
-      },
-    },
-  },
-  required: ["needsClarification", "title", "subtasks"],
-} as unknown as GbnfJsonSchema;
-
-const MAX_TOKENS = { plan: 512, sub: 2048, qa: 1024 };
+const MAX_TOKENS = { sub: 2048, qa: 1024 };
 
 const GREETING_WORDS = "hi+|hello|hey+|yo|sup|hiya|howdy|hola|good\\s+(morning|afternoon|evening|day)";
 const GREETING_RE =
@@ -293,47 +264,6 @@ export function extractSearchTerm(prompt: string): string | undefined {
   if (term.length < 3 && !/[\d.]/.test(term)) return undefined;
   if (!/[a-z]/i.test(term)) return undefined;
   return term;
-}
-
-/** Extract and parse the first JSON object in model output. */
-function parsePlan(text: string): PlanOutput | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  try {
-    const raw = JSON.parse(text.slice(start, end + 1)) as Partial<PlanOutput>;
-    const subs = Array.isArray(raw.subtasks)
-      ? raw.subtasks
-          .filter((s): s is Subtask => typeof s === "object" && s !== null && typeof (s as Subtask).title === "string")
-          .map((s) => ({
-            ...s,
-            subagent: SUBAGENT_ORDER.includes(s.subagent) ? s.subagent : ("executor" as const),
-          }))
-      : [];
-    return {
-      intent: raw.intent === "chat" || raw.intent === "build" ? raw.intent : undefined,
-      needsClarification: Boolean(raw.needsClarification),
-      question: typeof raw.question === "string" ? raw.question : undefined,
-      title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Untitled task",
-      tags: Array.isArray(raw.tags) ? raw.tags.map(String).slice(0, 4) : [],
-      subtasks: subs,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function fallbackPlan(prompt: string): PlanOutput {
-  return {
-    needsClarification: false,
-    title: prompt.split(/\s+/).slice(0, 8).join(" ").slice(0, 60) || "Untitled task",
-    tags: ["crew-run"],
-    subtasks: [
-      { subagent: "architect", title: "Structure the approach", detail: prompt },
-      { subagent: "executor", title: "Draft the deliverable", detail: prompt },
-      { subagent: "reviewer", title: "Verify and polish", detail: "Check quality against the goal" },
-    ],
-  };
 }
 
 /**
@@ -784,45 +714,6 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
       ? toolTurn(agent, basePrompt + opts.tools.describeForPrompt(), messages, maxTokens)
       : visibleTurn(agent, honestPrompt, messages, maxTokens);
 
-  /** One sub-agent turn — streams into the right split-pane only. */
-  const subTurn = async (
-    subagent: SubAgent,
-    title: string,
-    messages: ChatMessage[],
-  ): Promise<string> => {
-    const label = SUBAGENT_PROMPTS[subagent].label;
-    const thinkScan = makeThinkScanner("builder");
-    // Providers occasionally return empty output — retry once before failing.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let acc = "";
-      const text = await provider.generateTurn({
-        systemPrompt: sys(SUBAGENT_PROMPTS[subagent].system),
-        messages,
-        maxTokens: MAX_TOKENS.sub,
-        signal: opts.signal,
-        onThink: (t) => emit({ type: "thinking", runId, agent: "builder", delta: t }),
-        onToken: (t) => {
-          acc += t;
-          thinkScan(acc);
-          emit({ type: "subagent_chunk", runId, subagent, text: t });
-        },
-      });
-      const out = acc || text;
-      if (opts.signal?.aborted) return out; // Stop pressed — keep partial
-      if (!out.trim()) {
-        if (attempt === 0) emit({ type: "run:status", runId, label: `${label} returned nothing — retrying…` });
-        continue;
-      }
-      emit({ type: "subagent_done", runId, subagent });
-      const artifact: SubagentArtifact = { name: subagent, title, output: out, ts: new Date().toISOString() };
-      artifacts.push(artifact);
-      opts.recordArtifact?.(artifact);
-      return out;
-    }
-    // Never silently mark an empty sub-agent response as Done — surface it.
-    throw new Error(`${label} returned an empty response — the model produced no output for its assignment`);
-  };
-
   /** Conversational fallback used when a non-qa mode gets casual chat. */
   const conversationalAnswer = async (): Promise<RunResult> => {
     result.final = await answerTurn(
@@ -866,80 +757,85 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
     // Intent check: greetings / questions get a direct answer, not the crew.
     if (isConversational(opts.prompt)) return conversationalAnswer();
 
-    emit({ type: "run:status", runId, label: "Builder is breaking down the task…" });
-    emit({ type: "agent:status", runId, agent: "builder", status: "thinking" });
-    think("builder", "Decomposing the request into sub-agent assignments…\n");
+    emit({ type: "run:status", runId, label: "Builder is assembling the team…" });
+    think("builder", "Decomposing the request into a mission board…\n");
 
-    const planText = await provider.generateTurn({
-      systemPrompt: sys(BUILDER_PLAN_PROMPT),
-      messages: historyTail(4).concat({ role: "user", content: promptText }),
-      jsonSchema: PLAN_SCHEMA,
-      maxTokens: MAX_TOKENS.plan,
-      signal: opts.signal,
-      onThink: (t) => emit({ type: "thinking", runId, agent: "builder", delta: t }),
-    });
-    emit({ type: "agent:status", runId, agent: "builder", status: "done" });
+    const mission = await runBuilderMission(
+      {
+        provider,
+        emit,
+        tools: opts.tools,
+        signal: opts.signal,
+        runId,
+        board: opts.builder?.boardDb,
+      },
+      {
+        prompt: promptText,
+        presetId: opts.builder?.presetId,
+        tokenBudget: opts.builder?.tokenBudget,
+        history: opts.history,
+      },
+    );
 
-    const plan = parsePlan(planText) ?? fallbackPlan(opts.prompt);
+    result.missionId = mission.missionId;
 
-    // Model-level intent check (backstops the heuristic for non-obvious cases).
-    if (plan.intent === "chat" && !plan.needsClarification) return conversationalAnswer();
-
-    result.title = plan.title;
-    result.tags = plan.tags.length ? plan.tags : ["crew-run"];
-
-    if (plan.needsClarification && plan.question) {
-      recordMessage("builder", plan.question);
+    // Conversational plan or missing clarification question → plain answer.
+    if (mission.outcome === "clarify") {
+      if (!mission.question) return conversationalAnswer();
+      recordMessage("builder", mission.question);
       result.outcome = "clarify";
-      result.final = plan.question;
+      result.final = mission.question;
       emit({ type: "run:done", runId, sessionId, outcome: "clarify" });
       return result;
     }
 
-    // Assign sub-tasks (fill missing slots from the canonical order).
-    const assignments = SUBAGENT_ORDER.map((name, i) => {
-      const s = plan.subtasks.find((t) => t.subagent === name) ?? plan.subtasks[i];
-      return { subagent: name, title: s?.title ?? SUBAGENT_PROMPTS[name].label, detail: s?.detail };
-    });
-    emit({ type: "run:status", runId, label: `Builder → assigning ${assignments.length} sub-tasks` });
-    for (const a of assignments) {
-      emit({ type: "subagent_assigned", runId, subagent: a.subagent, title: a.title });
-      think("builder", `→ ${a.subagent}: ${a.title}\n`);
+    result.title = mission.title;
+    result.tags = ["crew-run"];
+
+    if (mission.outcome === "error") {
+      result.error = mission.error ?? "Builder mission failed";
+      recordMessage("system", `Run failed: ${result.error}`);
+      emit({ type: "run:done", runId, sessionId, outcome: "error", error: result.error });
+      return result;
     }
 
-    // Architect → Executor → Reviewer, each seeing upstream output.
-    const spec = await subTurn("architect", assignments[0].title, [
-      {
-        role: "user",
-        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[0].title}${assignments[0].detail ? ` — ${assignments[0].detail}` : ""}`,
-      },
-    ]);
-    emit({ type: "run:status", runId, label: "Architect done — Executor drafting…" });
+    // Paused / needs_you — board state is durable; tell the user where things stand.
+    if (mission.outcome !== "completed") {
+      const note = mission.summary ?? `Mission ${mission.outcome}.`;
+      recordMessage("builder", note);
+      result.final = note;
+      result.conversational = true; // no deliverable yet — skip note auto-save
+      result.outcome = "completed";
+      emit({ type: "run:done", runId, sessionId, outcome: "completed" });
+      return result;
+    }
 
-    const draft = await subTurn("executor", assignments[1].title, [
-      {
-        role: "user",
-        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[1].title}${assignments[1].detail ? ` — ${assignments[1].detail}` : ""}\n\nArchitect's spec:\n${spec}`,
-      },
-    ]);
-    emit({ type: "run:status", runId, label: "Executor done — Reviewer polishing…" });
+    // Completed — assemble artifacts from the verified board for the note + feed.
+    const board = opts.builder?.boardDb ?? getBoardDb();
+    const snap = mission.missionId ? board.board(mission.missionId) : undefined;
+    const byRole = (roles: string[]) =>
+      (snap?.tasks ?? [])
+        .filter((t) => roles.includes(t.assignee) && t.status === "done" && t.outputSummary)
+        .map((t) => t.outputSummary!)
+        .join("\n\n");
+    const ts = new Date().toISOString();
+    const leadOut = byRole(["lead"]);
+    const workOut = [byRole(["researcher"]), byRole(["builder"])].filter(Boolean).join("\n\n");
+    const revOut = byRole(["reviewer"]);
+    if (leadOut) artifacts.push({ name: "architect", title: "Team Lead plan", output: leadOut, ts });
+    if (workOut) artifacts.push({ name: "executor", title: "Squad output", output: workOut, ts });
+    const deliverable = mission.deliverable ?? revOut ?? workOut;
+    artifacts.push({ name: "reviewer", title: "Verified deliverable", output: deliverable, ts });
+    for (const a of artifacts) opts.recordArtifact?.(a);
 
-    const polished = await subTurn("reviewer", assignments[2].title, [
-      {
-        role: "user",
-        content: `Goal: ${promptText}\n\nYour assignment: ${assignments[2].title}${assignments[2].detail ? ` — ${assignments[2].detail}` : ""}\n\nArchitect's spec:\n${spec}\n\nExecutor's draft:\n${draft}`,
-      },
-    ]);
-
-    // Post the polished deliverable to the main chat.
     emit({ type: "run:status", runId, label: "Done — deliverable ready" });
-    recordMessage("builder", polished);
-    result.brief = spec;
-    result.deliverable = polished;
-    result.final = polished;
+    recordMessage("builder", deliverable);
+    result.brief = leadOut;
+    result.deliverable = deliverable;
+    result.final = deliverable;
     result.outcome = "completed";
     // Surface the deliverable in the Workbench "Preview & Diff" tab.
-    emit({ type: "preview", runId, preview: { kind: "markdown", title: result.title ?? "Deliverable", content: polished } });
+    emit({ type: "preview", runId, preview: { kind: "markdown", title: result.title ?? "Deliverable", content: deliverable } });
     emit({ type: "run:done", runId, sessionId, outcome: "completed" });
     return result;
   } catch (err) {
