@@ -1,4 +1,5 @@
 import path from "node:path";
+import os from "node:os";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -120,11 +121,18 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   const customModelEntries = (): Array<{ id: string; label: string; path: string; sizeBytes: number }> => {
     const presetFiles = new Set(MODEL_REGISTRY.map((m) => path.resolve(modelsDirPath(m.fileName))));
     const seen = new Map<string, { id: string; label: string; path: string; sizeBytes: number }>();
-    for (const file of discoverGgufs(modelsDir)) {
-      if (presetFiles.has(path.resolve(file))) continue;
-      const id = `local-${crypto.createHash("sha1").update(path.resolve(file)).digest("hex").slice(0, 10)}`;
-      seen.set(path.resolve(file), { id, label: prettyGgufName(file), path: file, sizeBytes: fs.statSync(file).size });
-    }
+    const addDir = (dir: string, topLevelOnly = false) => {
+      for (const file of discoverGgufs(dir)) {
+        // Top-level mode: only files directly inside `dir`, no recursion.
+        if (topLevelOnly && path.dirname(file) !== path.resolve(dir)) continue;
+        if (presetFiles.has(path.resolve(file))) continue;
+        const id = `local-${crypto.createHash("sha1").update(path.resolve(file)).digest("hex").slice(0, 10)}`;
+        seen.set(path.resolve(file), { id, label: prettyGgufName(file), path: file, sizeBytes: fs.statSync(file).size });
+      }
+    };
+    addDir(modelsDir);
+    // Top-level ~/Downloads/*.gguf — users often drop GGUFs there.
+    addDir(path.join(os.homedir(), "Downloads"), true);
     for (const c of config.get().customModels ?? []) {
       if (!fs.existsSync(c.path)) continue;
       seen.set(path.resolve(c.path), { id: c.id, label: c.label, path: c.path, sizeBytes: c.sizeBytes });

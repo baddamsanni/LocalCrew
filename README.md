@@ -76,8 +76,10 @@ Durable artifacts (messages, tasks, chats, notes) go over the `GET /api/events` 
 
 | Hardware | Recommended | Also selectable |
 |---|---|---|
-| < 16 GB RAM | Gemma 3 4B (Q4_K_M, ~2.8 GB) | — |
-| ≥ 16 GB RAM | Gemma 4 E4B (Q4_K_M, ~5.1 GB) | 4B |
+| < 8 GB RAM | Gemma 3 4B (Q4_K_M, ~2.8 GB) | — |
+| 8–15 GB RAM | Gemma 4 E4B (Q4_K_M, ~5.1 GB) | 4B |
+| 16–23 GB RAM | Gemma 4 12B (Q4_K_M, ~6.6 GB) | 4B, E4B, 26B-A4B MoE (20 GB+) |
+| ≥ 24 GB RAM | Gemma 4 26B A4B MoE (Q4_K_M, ~15.9 GB) | all of the above + 31B Dense (~18.3 GB) |
 
 Model URLs live in one registry — `packages/server/src/models.config.ts` —
 using public Gemma IT GGUFs for now. To ship custom fine-tuned models,

@@ -17,29 +17,50 @@ export interface ModelSelection {
 
 export const TIER = {
   small: "gemma-3-4b-q4km",
-  medium: "gemma-4-e4b-q4km",
+  e4b: "gemma-4-e4b-q4km",
+  mid: "gemma-4-12b-q4km",
+  moe: "gemma-4-26b-a4b-q4km",
+  large: "gemma-4-31b-q4km",
 } as const;
 
 /**
  * RAM-based model tier matrix:
- *  - < 16 GB RAM   → 4B only
- *  - ≥ 16 GB       → Gemma 4 E4B recommended; 4B + E4B selectable
+ *  - < 8 GB RAM    → Gemma 3 4B recommended (only tier that fits)
+ *  - 8–15 GB       → Gemma 4 E4B recommended; 4B selectable
+ *  - 16–23 GB      → Gemma 4 12B recommended; 26B A4B MoE optional (20 GB+)
+ *  - ≥ 24 GB       → Gemma 4 26B A4B (MoE) recommended; 31B Dense optional
  */
 export function selectModels(input: TierInput): ModelSelection {
   const { totalRamGb } = input;
 
-  if (totalRamGb < 16) {
+  if (totalRamGb < 8) {
     return {
       recommendedId: TIER.small,
       allowedIds: [TIER.small],
-      reason: `${totalRamGb} GB RAM — the 4B model fits comfortably and stays fast.`,
+      reason: `${totalRamGb} GB RAM — Gemma 3 4B is the only tier that fits comfortably.`,
+    };
+  }
+
+  if (totalRamGb < 16) {
+    return {
+      recommendedId: TIER.e4b,
+      allowedIds: [TIER.small, TIER.e4b],
+      reason: `${totalRamGb} GB RAM — Gemma 4 E4B fits comfortably; the 3 4B stays available for max speed.`,
+    };
+  }
+
+  if (totalRamGb < 24) {
+    return {
+      recommendedId: TIER.mid,
+      allowedIds: [TIER.small, TIER.e4b, TIER.mid, TIER.moe],
+      reason: `${totalRamGb} GB RAM — Gemma 4 12B is the sweet spot; the 26B MoE is optional if you have headroom.`,
     };
   }
 
   return {
-    recommendedId: TIER.medium,
-    allowedIds: [TIER.small, TIER.medium],
-    reason: `${totalRamGb} GB RAM — Gemma 4 E4B is the sweet spot; the 4B stays available if you want max speed.`,
+    recommendedId: TIER.moe,
+    allowedIds: [TIER.small, TIER.e4b, TIER.mid, TIER.moe, TIER.large],
+    reason: `${totalRamGb} GB RAM — Gemma 4 26B A4B (MoE) gives 26B quality at fast inference speed; 31B Dense is available for max quality.`,
   };
 }
 

@@ -219,8 +219,11 @@ never fires. `POST /api/context/compact` triggers `compactNow` on demand.
 
 ## Models
 
-`models.config.ts` holds the curated presets; `modelStatus()` additionally
-scans `MODELS_DIR` recursively for dropped `.gguf` files (`local-<hash>` ids)
+`models.config.ts` holds the curated presets (Gemma 3 4B, Gemma 4 E4B /
+12B / 26B-A4B MoE / 31B); `models.ts` maps RAM tiers to a recommended +
+allowed set (`<8 GB`→4B, `8–15`→E4B, `16–23`→12B, `≥24`→26B-A4B). `modelStatus()` additionally
+scans `MODELS_DIR` recursively plus top-level `~/Downloads/*.gguf` for
+dropped files (`local-<hash>` ids)
 and merges `customModels` (external paths registered via
 `POST /api/models/local/register`, deletable via `DELETE /api/models/local/:id`
 without touching the source file). `resolveModelPath()` lets

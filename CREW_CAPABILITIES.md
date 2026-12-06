@@ -1,6 +1,6 @@
 # LocalCrew — Complete System Capabilities & Agent Crew Manifest
 
-**LocalCrew** (`npx localcrew@latest`) is a zero-dependency, hardware-aware, privacy-first local AI orchestrator and cross-device workspace. It runs a local Node.js/TypeScript server and split-pane web workbench on your machine — powered by local GGUF models via `node-llama-cpp` (ships with **Gemma 4 E4B** and **Gemma 3 4B** presets, plus any user-supplied `.gguf`) with optional hybrid fallback to cloud models through **OpenRouter** (one API reaching OpenAI, Anthropic, Gemini and hundreds of other models).
+**LocalCrew** (`npx localcrew@latest`) is a zero-dependency, hardware-aware, privacy-first local AI orchestrator and cross-device workspace. It runs a local Node.js/TypeScript server and split-pane web workbench on your machine — powered by local GGUF models via `node-llama-cpp` (ships with **Gemma 4 E4B / 12B / 26B-A4B / 31B** and **Gemma 3 4B** presets, plus any user-supplied `.gguf`) with optional hybrid fallback to cloud models through **OpenRouter** (one API reaching OpenAI, Anthropic, Gemini and hundreds of other models).
 
 ---
 
@@ -65,7 +65,7 @@ LocalCrew enforces a strict hardware-and-privacy boundary between local models a
 - **In-Chat `.pdf` & `.docx` Upload & Download:** Attach PDFs or Word documents directly in the prompt bar (`📎` or drag-and-drop); the active model reads, edits, and returns a clickable **Download** card inside the chat bubble.
 - **Collapsible "Thinking & Live Actions" Right Drawer:** Streams live tool execution steps, sub-agent handoffs, and model reasoning in an optional right split-pane — complete with a `✕` close button that collapses into a bottom **`See what I'm thinking`** pill.
 - **Hardware-Aware Model & Context Controls:**
-  - **Auto-Tiered Local Recommendations:** Automatically recommends the best-fit GGUF preset based on detected system RAM (`< 16 GB` → Gemma 3 4B, `>= 16 GB` → Gemma 4 E4B).
+  - **Auto-Tiered Local Recommendations:** Automatically recommends the best-fit GGUF preset based on detected system RAM (`< 8 GB` → Gemma 3 4B, `8–15 GB` → Gemma 4 E4B, `16–23 GB` → Gemma 4 12B, `>= 24 GB` → Gemma 4 26B A4B MoE / 31B Dense).
   - **Custom `.gguf` Plug-and-Play:** Auto-discovers `.gguf` files in `~/.localcrew/models/` and `~/Downloads/` or lets you register any external `.gguf` path on disk.
   - **Model Gear (`⚙`) Sliders & Live Telemetry:** Adjust `contextSize` (`4K`–`128K`), `maxTokens`, `temperature`, and auto-compaction thresholds (`80%` safety guard against `node-llama-cpp` context-shift crashes), paired with a live top-bar **RAM & Model Footprint** pill and a bottom **Cursor/Devin-style Context Meter**.
 - **Persistent Local Workspace (`~/.localcrew/workspace/`):** Automatically saves all multi-turn chat histories (`chats/` — including per-turn `thinkingLog` + `actionSteps`), Builder/Agent action reports (`notes/`), file uploads/outputs, and document backups for instant search and reload across restarts.

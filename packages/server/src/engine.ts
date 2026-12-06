@@ -4,9 +4,10 @@ import { emitEvent } from "./events.js";
 
 const GB = 1024 ** 3;
 
-/** RAM-aware default context window: 16K on ≥16 GB machines, 8K below. */
+/** RAM-aware default context window: 32K on ≥24 GB, 16K on ≥16 GB, 8K below. */
 export function defaultContextSize(): number {
-  return os.totalmem() / GB >= 16 ? 16384 : 8192;
+  const gb = os.totalmem() / GB;
+  return gb >= 24 ? 32768 : gb >= 16 ? 16384 : 8192;
 }
 
 export interface ChatMessage {

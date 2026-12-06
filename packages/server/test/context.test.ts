@@ -152,8 +152,9 @@ describe("context budget", () => {
 });
 
 describe("defaultContextSize", () => {
-  it("is RAM-aware: 16K on ≥16 GB machines, 8K below", () => {
-    const expected = os.totalmem() / 1024 ** 3 >= 16 ? 16384 : 8192;
+  it("is RAM-aware: 32K on ≥24 GB, 16K on ≥16 GB, 8K below", () => {
+    const gb = os.totalmem() / 1024 ** 3;
+    const expected = gb >= 24 ? 32768 : gb >= 16 ? 16384 : 8192;
     expect(defaultContextSize()).toBe(expected);
   });
 });
