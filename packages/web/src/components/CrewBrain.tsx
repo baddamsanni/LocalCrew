@@ -42,8 +42,10 @@ interface Props {
   onRemoveModel: (id: string) => void;
 }
 
-const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072];
+const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072, 196608, 270336];
 const fmtCtx = (n: number) => (n >= 1024 ? `${n / 1024}K` : `${n}`);
+/** Slider position for a stored contextSize — nearest step at-or-below it. */
+const ctxStepIndex = (n: number) => CTX_STEPS.reduce((acc, v, i) => (v <= n ? i : acc), 0);
 
 /** Inline slider row for the model parameters drawer. */
 function Slider(props: {
@@ -104,14 +106,15 @@ function ModelParams(props: {
         min={0}
         max={CTX_STEPS.length - 1}
         step={1}
-        raw={CTX_STEPS.indexOf(d.contextSize)}
+        raw={ctxStepIndex(d.contextSize)}
         onChange={(i) => setD({ ...d, contextSize: CTX_STEPS[i] })}
       />
       <Slider
         label="Max response tokens"
         value={`${d.maxTokens}`}
+        hint="Up to 24K — longer generations take proportionally longer"
         min={512}
-        max={8192}
+        max={24576}
         step={256}
         raw={d.maxTokens}
         onChange={(v) => setD({ ...d, maxTokens: v })}

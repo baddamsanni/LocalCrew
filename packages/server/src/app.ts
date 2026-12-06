@@ -720,13 +720,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     const b = req.body ?? {};
     if (!b.modelId) return reply.code(400).send({ error: "modelId required" });
     const patch: ModelSettings = {};
-    const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072];
+    const CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072, 196608, 270336];
     if (b.contextSize !== undefined) {
-      if (!CTX_STEPS.includes(b.contextSize)) return reply.code(400).send({ error: "contextSize must be 4K–128K" });
+      if (!CTX_STEPS.includes(b.contextSize)) return reply.code(400).send({ error: "contextSize must be a supported step (4K–264K)" });
       patch.contextSize = b.contextSize;
     }
     if (b.maxTokens !== undefined) {
-      if (b.maxTokens < 256 || b.maxTokens > 8192) return reply.code(400).send({ error: "maxTokens must be 256–8192" });
+      if (b.maxTokens < 256 || b.maxTokens > 24576) return reply.code(400).send({ error: "maxTokens must be 256–24576" });
       patch.maxTokens = Math.round(b.maxTokens);
     }
     if (b.temperature !== undefined) {

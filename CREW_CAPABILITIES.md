@@ -68,7 +68,7 @@ LocalCrew enforces a strict hardware-and-privacy boundary between local models a
 - **Hardware-Aware Model & Context Controls:**
   - **Auto-Tiered Local Recommendations:** Automatically recommends the best-fit GGUF preset based on detected system RAM (`< 8 GB` → Gemma 3 4B, `8–15 GB` → Gemma 4 E4B, `16–23 GB` → Gemma 4 12B, `>= 24 GB` → Gemma 4 26B A4B MoE / 31B Dense).
   - **Custom `.gguf` Plug-and-Play:** Auto-discovers `.gguf` files in `~/.localcrew/models/` and `~/Downloads/` or lets you register any external `.gguf` path on disk.
-  - **Model Gear (`⚙`) Sliders & Live Telemetry:** Adjust `contextSize` (`4K`–`128K`), `maxTokens`, `temperature`, and auto-compaction thresholds (`80%` safety guard against `node-llama-cpp` context-shift crashes), paired with a live top-bar **RAM & Model Footprint** pill and a bottom **Cursor/Devin-style Context Meter**.
+  - **Model Gear (`⚙`) Sliders & Live Telemetry:** Adjust `contextSize` (`4K`–`264K`), `maxTokens` (up to `24K`), `temperature`, and auto-compaction thresholds (`80%` safety guard against `node-llama-cpp` context-shift crashes), paired with a live top-bar **RAM & Model Footprint** pill and a bottom **Cursor/Devin-style Context Meter**.
 - **Persistent Local Workspace (`~/.localcrew/workspace/`):** Automatically saves all multi-turn chat histories (`chats/` — including per-turn `thinkingLog` + `actionSteps`), Builder/Agent action reports (`notes/`), file uploads/outputs, and document backups for instant search and reload across restarts.
 
 ---
