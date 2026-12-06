@@ -81,8 +81,24 @@ export const api = {
   connectors: () => fetch("/api/connectors").then(json<ConnectorState>),
   setTelegram: (body: { action?: "connect" | "disconnect"; botToken?: string; allowedChatId?: number | null }) =>
     post<{ ok: boolean }>("/api/connectors/telegram", body),
-  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean }) =>
+  setLocalMac: (body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean; secondBrain?: boolean }) =>
     post<{ ok: boolean }>("/api/connectors/localmac", body),
+  ragStatus: () => fetch("/api/rag/status").then(json<import("./types").RagStatus>),
+  reindexRag: () => post<{ ok: boolean; started?: boolean; already?: boolean }>("/api/rag/reindex", {}),
+  skills: () => fetch("/api/skills").then(json<{ skills: import("./types").Skill[] }>),
+  saveSkill: (body: {
+    id?: string;
+    title?: string;
+    description?: string;
+    icon?: string;
+    mode?: string;
+    requiresLocalBrain?: boolean;
+    inputs?: import("./types").SkillInput[];
+    prompt?: string;
+    markdown?: string;
+  }) => post<{ ok: boolean; skill: import("./types").Skill }>("/api/skills", body),
+  deleteSkill: (id: string) =>
+    fetch(`/api/skills/${encodeURIComponent(id)}`, { method: "DELETE" }).then(json<{ ok: boolean }>),
   setMobileBridge: (body: {
     enabled?: boolean;
     publicUrl?: string | null;

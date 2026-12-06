@@ -36,6 +36,15 @@ export interface ConnectorStatePayload {
     autoApprove: boolean;
     /** "Allow remote handoff to local Devin" — gates send_to_local_devin. */
     devinHandoff: boolean;
+    /** Second Brain index status row (files/chunks/indexing state). */
+    secondBrain: {
+      enabled: boolean;
+      indexing: boolean;
+      files: number;
+      chunks: number;
+      lastIndexedAt?: string;
+      embedder: "ready" | "fts-only" | "loading";
+    };
   };
   mobileBridge: {
     enabled: boolean;

@@ -41,6 +41,7 @@ LocalCrew enforces a strict hardware-and-privacy boundary between local models a
   - Edits `.docx` files in place via `jszip` XML manipulation (preserving original Word fonts, styles, headings, and tables), saves timestamped backups in `~/.localcrew/workspace/backups/`, and surfaces **Download Copy**, **Reveal in Finder**, and **View Diff** actions.
 - **System RAM & Top Process Diagnostics:** Inspects real-time unified memory usage and top memory-consuming macOS apps (`get_system_ram_and_top_apps`) via safe read-only system queries.
 - **Remote Local Devin Handoff (`send_to_local_devin`):** Stages an approved local file onto the macOS clipboard, focuses the running local **Devin** desktop app or browser tab via `osascript`, attaches the file, pastes the prompt, and hits Send — allowing remote task dispatch from mobile.
+- **Second Brain — Local Semantic Search:** A zero-service SQLite FTS5 + optional local-embedding index (`~/.localcrew/index/brain.db`) over every approved folder. The `semantic_search_files` tool lets the crew find relevant passages inside `.md/.txt/.csv/.json/.pdf/.docx` files by meaning *and* keyword (hybrid BM25 + vector RRF), with incremental re-indexing, a live status row + **Re-index Now** button in the Local Mac connector card, and a hard privacy lock under Cloud brains. Toggle it in **Connectors → Local Mac → Second Brain**.
 
 ### B. Web Browser & Live Scraper Connector
 - **Live Web Search (`web_search`):** Fetches current facts, dates, prices, and news snippets so local models never hallucinate outdated training-cutoff answers.
@@ -69,3 +70,13 @@ LocalCrew enforces a strict hardware-and-privacy boundary between local models a
   - **Custom `.gguf` Plug-and-Play:** Auto-discovers `.gguf` files in `~/.localcrew/models/` and `~/Downloads/` or lets you register any external `.gguf` path on disk.
   - **Model Gear (`⚙`) Sliders & Live Telemetry:** Adjust `contextSize` (`4K`–`128K`), `maxTokens`, `temperature`, and auto-compaction thresholds (`80%` safety guard against `node-llama-cpp` context-shift crashes), paired with a live top-bar **RAM & Model Footprint** pill and a bottom **Cursor/Devin-style Context Meter**.
 - **Persistent Local Workspace (`~/.localcrew/workspace/`):** Automatically saves all multi-turn chat histories (`chats/` — including per-turn `thinkingLog` + `actionSteps`), Builder/Agent action reports (`notes/`), file uploads/outputs, and document backups for instant search and reload across restarts.
+
+---
+
+## 5. 1-Click Shareable Markdown Skills Library
+
+- **Dual-Directory Skills:** Built-in community skills ship in the repo `skills/*.md`; personal skills live in `~/.localcrew/skills/*.md` and override built-ins by `id` — contributors can add workflows via single-file Markdown PRs.
+- **YAML Frontmatter + `{{var}}` Templates:** Each skill declares `id`, `title`, `description`, `icon`, `mode` (`Q&A` / `Agent` / `Builder`), `requiresLocalBrain`, and typed `inputs[]`; the Markdown body interpolates user inputs into a ready-to-run prompt.
+- **1-Click Launch UX:** A skills card grid appears on the empty new-chat screen plus a compact **`⚡ Skills`** picker; skills with inputs open an inline form, auto-switch the composer mode, and stream execution. A **`+ Create Skill`** modal saves any recurring workflow as a reusable `.md` file.
+- **Privacy-Aware Locking:** Skills flagged `requiresLocalBrain` show `locked` and refuse to run while a Cloud brain is active.
+- **Built-In Starter Skills:** `tailor-resume`, `pdf-red-flag-checker`, `tidy-downloads`, `deep-research-dossier`, `daily-briefing`.

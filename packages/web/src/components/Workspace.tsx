@@ -1,5 +1,6 @@
-import { Brain, FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { Brain, FileText, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, RefreshCw, SendHorizonal, Square, UploadCloud, X, Zap } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api } from "../api";
 import type {
   ActionStep,
   ChatSessionMeta,
@@ -15,6 +16,7 @@ import type {
   FileCard,
   UploadedAttachment,
   ProviderInfo,
+  Skill,
   SubagentState,
   Task,
 } from "../types";
@@ -24,6 +26,7 @@ import { CrewBrain, type CloudCfg } from "./CrewBrain";
 import { ModeToggle } from "./ModeToggle";
 import { NotesView } from "./NotesView";
 import { Rail, type NavView } from "./Rail";
+import { interpolatePrompt, SkillsModal } from "./SkillsModal";
 import { SubagentPanel } from "./SubagentPanel";
 import { ThinkingPanel } from "./ThinkingPanel";
 
@@ -83,7 +86,7 @@ export interface WorkspaceProps {
   onRegisterModel: (input: { path?: string; url?: string; label?: string }) => void;
   onRemoveModel: (id: string) => void;
   onOpenSettings: () => void;
-  onSend: (prompt: string, attachments?: UploadedAttachment[]) => void;
+  onSend: (prompt: string, attachments?: UploadedAttachment[], mode?: Mode) => void;
   /** Abort the in-flight generation (Stop ■). */
   onStop?: () => void;
   onUpload: (file: File) => Promise<UploadedAttachment>;
@@ -164,11 +167,29 @@ export function Workspace(props: WorkspaceProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [skills, setSkills] = useState<Skill[] | null>(null);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skillsInitialId, setSkillsInitialId] = useState<string | undefined>(undefined);
   const fileInput = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const activeProvider = props.providers.find((p) => p.active);
   const canSend = !props.running && Boolean(activeProvider?.ready);
   const showPane = props.view === "chat" && props.paneOpen;
+
+  const refreshSkills = () => void api.skills().then((r) => setSkills(r.skills)).catch(() => setSkills([]));
+  useEffect(refreshSkills, []);
+
+  /** 1-click skill run — interpolates inputs, switches mode, streams the turn. */
+  const runSkill = (skill: Skill, vars: Record<string, string> = {}) => {
+    if (skill.locked) return;
+    props.onModeChange(skill.mode);
+    props.onSend(interpolatePrompt(skill.prompt, vars), undefined, skill.mode);
+  };
+
+  const openSkills = (skillId?: string) => {
+    setSkillsInitialId(skillId);
+    setSkillsOpen(true);
+  };
 
   const addFiles = (files: Iterable<File>) => {
     const docs = [...files].filter((f) => UPLOAD_RE.test(f.name));
@@ -301,16 +322,51 @@ export function Workspace(props: WorkspaceProps) {
                 onRespondApproval={props.onRespondApproval}
                 onViewDiff={props.onViewDiff}
                 empty={
-                  <div className="max-w-sm text-center">
-                    <h2 className="text-lg font-medium">What should the crew work on?</h2>
-                    <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
-                      Q&A chats directly, Agent runs one autonomous agent, and Builder dispatches
-                      three sub-agents in the side pane.
-                    </p>
-                    {!activeProvider?.ready && (
-                      <p className="mt-3 text-xs text-amber-600 dark:text-amber-400">
-                        {activeProvider?.readyHint ?? "Select a ready brain above"}
+                  <div className="w-full max-w-lg">
+                    <div className="text-center">
+                      <h2 className="text-lg font-medium">What should the crew work on?</h2>
+                      <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
+                        Q&A chats directly, Agent runs one autonomous agent, and Builder dispatches
+                        three sub-agents in the side pane.
                       </p>
+                      {!activeProvider?.ready && (
+                        <p className="mt-3 text-xs text-amber-600 dark:text-amber-400">
+                          {activeProvider?.readyHint ?? "Select a ready brain above"}
+                        </p>
+                      )}
+                    </div>
+                    {skills && skills.length > 0 && (
+                      <div className="mt-6">
+                        <p className="mb-2 flex items-center justify-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                          <Zap size={11} /> 1-Click Skills
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {skills.slice(0, 6).map((s) => (
+                            <button
+                              key={s.id}
+                              onClick={() => (s.inputs.length ? openSkills(s.id) : runSkill(s))}
+                              disabled={s.locked}
+                              className="flex flex-col items-start gap-1 rounded-xl border border-zinc-200 bg-white p-3 text-left transition hover:border-indigo-300 hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:hover:border-indigo-500/40"
+                            >
+                              <span className="flex w-full items-center justify-between">
+                                <span className="text-[12.5px] font-medium leading-tight">{s.title}</span>
+                                {s.locked && <span className="text-[9px] font-medium uppercase text-amber-500">local</span>}
+                              </span>
+                              {s.description && (
+                                <span className="line-clamp-2 text-[10.5px] leading-snug text-zinc-500 dark:text-zinc-400">{s.description}</span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                        {skills.length > 6 && (
+                          <button
+                            onClick={() => openSkills()}
+                            className="mt-2 w-full rounded-lg py-1.5 text-xs text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-500/10"
+                          >
+                            All {skills.length} skills…
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 }
@@ -410,6 +466,14 @@ export function Workspace(props: WorkspaceProps) {
                         >
                           <Paperclip size={16} className={uploading ? "animate-pulse" : ""} />
                         </button>
+                        <button
+                          onClick={() => openSkills()}
+                          disabled={props.running}
+                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-indigo-600 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-indigo-300"
+                          title="1-Click Skills"
+                        >
+                          <Zap size={16} />
+                        </button>
                       </div>
                       {props.running ? (
                         <button
@@ -476,6 +540,18 @@ export function Workspace(props: WorkspaceProps) {
           <ConnectorsView refreshKey={props.connectorsRefreshKey} />
         )}
       </div>
+
+      <SkillsModal
+        open={skillsOpen}
+        onClose={() => setSkillsOpen(false)}
+        skills={skills}
+        onSkillsChanged={refreshSkills}
+        initialSkillId={skillsInitialId}
+        onRun={(prompt, mode) => {
+          props.onModeChange(mode);
+          props.onSend(prompt, undefined, mode);
+        }}
+      />
     </div>
   );
 }

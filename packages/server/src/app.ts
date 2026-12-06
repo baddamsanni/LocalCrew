@@ -30,7 +30,10 @@ import { runConnectorTurn } from "./connectors/runner.js";
 import { TelegramBridge } from "./connectors/telegram.js";
 import { runChat, type ActionStep, type CrewEvent } from "./orchestrator/orchestrator.js";
 import type { ChatAgent, Mode } from "./orchestrator/prompts.js";
-import { ensureDirs, MODELS_DIR } from "./paths.js";
+import { ensureDirs, HOME_DIR, MODELS_DIR } from "./paths.js";
+import { LocalBrainIndex } from "./rag/localIndex.js";
+import { createLocalEmbedder } from "./rag/embedder.js";
+import { SkillStore } from "./skills.js";
 import { ProviderManager } from "./providers/manager.js";
 import { WorkspaceStore, type SessionMessage } from "./workspace/store.js";
 
@@ -231,6 +234,40 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     searchApiKey: () => config.get().connectors.webBrowser.searchApiKey,
   });
 
+  // ---- Second Brain: local FTS5 + embedding index over approved folders -----
+  const brainIndex = new LocalBrainIndex({
+    dbPath: path.join(HOME_DIR, "index", "brain.db"),
+    allowedDirs: () => macTools.allowedDirs(),
+    createEmbedder: () => createLocalEmbedder(modelsDir),
+  });
+  const secondBrainEnabled = () => config.get().connectors.localMac.secondBrain !== false;
+
+  /** semantic_search_files tool body — validates folder against the allowlist. */
+  const ragSearch = async ({ query, folder, topK }: { query: string; folder?: string; topK?: number }) => {
+    if (!secondBrainEnabled()) return { ok: false as const, error: "Second Brain is disabled — enable it in Connectors → Local Mac" };
+    if (!query.trim()) return { ok: false as const, error: "query is required" };
+    let folderFilter: string | undefined;
+    if (folder) {
+      const resolved = path.resolve(expandHome(folder));
+      if (!macTools.isAllowed(resolved)) {
+        return { ok: false as const, error: `Folder is outside the approved folders: ${folder}` };
+      }
+      folderFilter = resolved;
+    }
+    const hits = await brainIndex.search(query, { folder: folderFilter, topK });
+    if (!hits.length) {
+      return { ok: true as const, result: `No relevant passages found for "${query}" in the indexed folders. The index may be empty — try Connectors → Local Mac → Re-index Now.` };
+    }
+    const body = hits
+      .map((h, i) => `[${i + 1}] ${h.filePath} (chunk ${h.chunkIndex}, score ${h.score})\n${h.snippet}`)
+      .join("\n\n---\n\n");
+    return { ok: true as const, result: body };
+  };
+
+  // ---- Skills: shareable Markdown workflow library ---------------------------
+  const skillStore = new SkillStore();
+  const skillLocked = (requiresLocalBrain: boolean) => requiresLocalBrain && !localBrainActive();
+
   // ---- Central tool registry (Local Mac + Web Browser + MCP) -----------------
   const registry = new ToolRegistry();
   for (const spec of builtinSpecs({
@@ -241,6 +278,8 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     attachments,
     devinHandoff: () => config.get().connectors.localMac.devinHandoff !== false,
     sendToDevin: (a) => sendToLocalDevin({ ...a, isAllowed: (p) => macTools.isAllowed(p) }),
+    ragSearch,
+    ragEnabled: secondBrainEnabled,
   })) {
     registry.register(spec);
   }
@@ -379,6 +418,13 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
         allowedPaths: m.allowedPaths,
         autoApprove: Boolean(m.autoApprove),
         devinHandoff: m.devinHandoff !== false,
+        secondBrain: {
+          enabled: m.secondBrain !== false,
+          ...(() => {
+            const s = brainIndex.status();
+            return { indexing: s.indexing, files: s.files, chunks: s.chunks, lastIndexedAt: s.lastIndexedAt, embedder: s.embedder };
+          })(),
+        },
       },
       mobileBridge: {
         enabled: config.get().connectors.mobileBridge.enabled,
@@ -859,6 +905,69 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   // ---- Connectors -------------------------------------------------------------------
   app.get("/api/connectors", async () => connectorState());
 
+  // ---- Second Brain (local FTS5 + embedding index) ---------------------------
+  app.get("/api/rag/status", async () => ({
+    ...brainIndex.status(),
+    enabled: secondBrainEnabled(),
+    allowedPaths: macTools.allowedDirs(),
+  }));
+
+  app.post("/api/rag/reindex", async (req, reply) => {
+    if (!secondBrainEnabled()) return reply.code(409).send({ error: "Second Brain is disabled" });
+    if (brainIndex.status().indexing) return { ok: true, already: true };
+    // Background reindex — status endpoint reports live progress.
+    void brainIndex
+      .reindex()
+      .then(() => emitConnectors())
+      .catch((e) => console.error(`[rag] reindex failed: ${e instanceof Error ? e.message : e}`));
+    return { ok: true, started: true };
+  });
+
+  // ---- Skills: shareable Markdown workflow library ----------------------------
+  app.get("/api/skills", async () => ({
+    skills: skillStore.list().map((s) => ({ ...s, locked: skillLocked(s.requiresLocalBrain) })),
+  }));
+
+  app.post<{
+    Body: {
+      id?: string;
+      title?: string;
+      description?: string;
+      icon?: string;
+      mode?: string;
+      requiresLocalBrain?: boolean;
+      inputs?: Array<{ name: string; label?: string; type?: string; required?: boolean; default?: string }>;
+      prompt?: string;
+      markdown?: string;
+    };
+  }>("/api/skills", async (req, reply) => {
+    const b = req.body ?? {};
+    const mode = b.mode === "agent" || b.mode === "builder" ? b.mode : "qa";
+    try {
+      const skill = skillStore.save({
+        id: b.id,
+        title: b.title,
+        description: b.description,
+        icon: b.icon,
+        mode,
+        requiresLocalBrain: b.requiresLocalBrain,
+        inputs: b.inputs,
+        prompt: b.prompt,
+        markdown: b.markdown,
+      });
+      return { ok: true, skill: { ...skill, locked: skillLocked(skill.requiresLocalBrain) } };
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/skills/:id", async (req, reply) => {
+    if (!skillStore.remove(req.params.id)) {
+      return reply.code(404).send({ error: `No custom skill "${req.params.id}" — built-in skills can't be deleted` });
+    }
+    return { ok: true };
+  });
+
   app.post<{
     Body: { action?: string; botToken?: string; allowedChatId?: number | null };
   }>("/api/connectors/telegram", async (req, reply) => {
@@ -889,7 +998,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
     return { ok: true };
   });
 
-  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean } }>(
+  app.post<{ Body: { enabled?: boolean; allowedPaths?: string[]; autoApprove?: boolean; devinHandoff?: boolean; secondBrain?: boolean } }>(
     "/api/connectors/localmac",
     async (req, reply) => {
       const b = req.body ?? {};
@@ -915,6 +1024,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
             allowedPaths: allowedPaths.length ? allowedPaths : m.allowedPaths,
             autoApprove: typeof b.autoApprove === "boolean" ? b.autoApprove : m.autoApprove,
             devinHandoff: typeof b.devinHandoff === "boolean" ? b.devinHandoff : m.devinHandoff !== false,
+            secondBrain: typeof b.secondBrain === "boolean" ? b.secondBrain : m.secondBrain !== false,
           },
         },
       });

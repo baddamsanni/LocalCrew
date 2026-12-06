@@ -344,11 +344,13 @@ export function App() {
   );
 
   const send = useCallback(
-    (prompt: string, atts?: import("./types").UploadedAttachment[]) => {
+    (prompt: string, atts?: import("./types").UploadedAttachment[], modeOverride?: Mode) => {
       // Lock the session + mode for the whole request lifecycle — nothing
       // downstream may switch the active chat or flip the toggle mid-turn.
+      // Skills pass modeOverride so the skill's declared mode wins this turn.
+      if (modeOverride) setMode(modeOverride);
       const lockedSession = activeSessionId;
-      const lockedMode = mode;
+      const lockedMode = modeOverride ?? mode;
       sessionRef.current = lockedSession;
       runningRef.current = true;
       // Fresh id map for this run — tokens/persisted merges can only ever hit

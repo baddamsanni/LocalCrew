@@ -164,8 +164,12 @@ export function builtinSpecs(deps: {
   /** "Allow remote handoff to local Devin" toggle — gates send_to_local_devin. */
   devinHandoff?: () => boolean;
   sendToDevin?: (args: { filePath: string; prompt: string; autoSend?: boolean }) => Promise<ToolResult>;
+  /** Second Brain semantic search — present when the local index is enabled. */
+  ragSearch?: (args: { query: string; folder?: string; topK?: number }) => Promise<ToolResult>;
+  /** Second Brain toggle — when false the tool is hidden and refuses calls. */
+  ragEnabled?: () => boolean;
 }): ToolSpec[] {
-  const { mac, web, macEnabled, webEnabled, attachments } = deps;
+  const { mac, web, macEnabled, webEnabled, attachments, ragSearch, ragEnabled } = deps;
   const hasAttachments = (c: Pick<RegistryContext, "localBrain" | "sessionId">) =>
     Boolean(attachments && attachments.forSession(c.sessionId).length > 0);
   return [
@@ -405,6 +409,33 @@ export function builtinSpecs(deps: {
         });
       },
     },
+    ...(ragSearch
+      ? [
+          {
+            name: "semantic_search_files",
+            description:
+              "Semantic + keyword search across the indexed contents of approved folders (Second Brain) — finds relevant passages inside .md/.txt/.csv/.json/.pdf/.docx files",
+            parametersSchema: obj(
+              {
+                query: { type: "string" },
+                folder: { type: "string" },
+                topK: { type: "number" },
+              },
+              ["query"],
+            ),
+            requiresLocalBrain: true,
+            requiresApproval: false,
+            enabled: (c) => macEnabled() && (ragEnabled?.() ?? true),
+            describeCall: (a) => `Searching Second Brain for "${String(a.query ?? "").slice(0, 50)}"`,
+            run: (c) =>
+              ragSearch({
+                query: String(c.args.query ?? ""),
+                folder: c.args.folder ? String(c.args.folder) : undefined,
+                topK: typeof c.args.topK === "number" ? c.args.topK : undefined,
+              }),
+          } satisfies ToolSpec,
+        ]
+      : []),
     {
       name: "send_to_local_devin",
       description:

@@ -73,6 +73,8 @@ export interface AppConfig {
       autoApprove?: boolean;
       /** "Allow remote handoff to local Devin" — gates send_to_local_devin. */
       devinHandoff?: boolean;
+      /** Second Brain local index (FTS5 + embeddings over approved folders). */
+      secondBrain?: boolean;
     };
     /** Remote Mobile MCP Bridge — inbound MCP endpoint + signed file links. */
     mobileBridge: {

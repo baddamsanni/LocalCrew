@@ -189,3 +189,63 @@ describe("ToolRegistry — connector gates + unknown tools", () => {
     expect(r.error).toMatch(/disabled/i);
   });
 });
+
+describe("ToolRegistry — semantic_search_files (Second Brain)", () => {
+  const buildWithRag = (ragEnabled?: () => boolean) => {
+    const mac = new LocalMacTools({ allowedPaths: () => [allowed], isLocalBrain: () => localBrain });
+    const web = new WebBrowserTools({ isEnabled: () => webOn, engine: () => "auto" });
+    const r = new ToolRegistry();
+    for (const spec of builtinSpecs({
+      mac,
+      web,
+      macEnabled: () => macOn,
+      webEnabled: () => webOn,
+      ragSearch: async () => ({ ok: true, result: "hit" }),
+      ragEnabled,
+    })) {
+      r.register(spec);
+    }
+    return r;
+  };
+
+  it("is registered, local-brain gated, and cloud brains can't see it", async () => {
+    const r = buildWithRag();
+    localBrain = true;
+    expect(r.available(ctx()).map((s) => s.name)).toContain("semantic_search_files");
+    localBrain = false;
+    expect(r.available(ctx()).map((s) => s.name)).not.toContain("semantic_search_files");
+    const res = await r.execute({ name: "semantic_search_files", args: { query: "x" } }, ctx());
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/locked|cloud/i);
+  });
+
+  it("disappears when the Second Brain toggle is off", () => {
+    const r = buildWithRag(() => false);
+    expect(r.available(ctx()).map((s) => s.name)).not.toContain("semantic_search_files");
+  });
+
+  it("runs ragSearch with query/folder/topK passthrough", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const mac = new LocalMacTools({ allowedPaths: () => [allowed], isLocalBrain: () => localBrain });
+    const web = new WebBrowserTools({ isEnabled: () => webOn, engine: () => "auto" });
+    const r = new ToolRegistry();
+    for (const spec of builtinSpecs({
+      mac,
+      web,
+      macEnabled: () => macOn,
+      webEnabled: () => webOn,
+      ragSearch: async (a) => {
+        seen = a as unknown as Record<string, unknown>;
+        return { ok: true, result: "ok" };
+      },
+    })) {
+      r.register(spec);
+    }
+    const res = await r.execute(
+      { name: "semantic_search_files", args: { query: "lease fees", folder: allowed, topK: 3 } },
+      ctx(),
+    );
+    expect(res.ok).toBe(true);
+    expect(seen).toMatchObject({ query: "lease fees", folder: allowed, topK: 3 });
+  });
+});

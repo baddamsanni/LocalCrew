@@ -205,6 +205,15 @@ export interface ConnectorState {
     autoApprove: boolean;
     /** "Allow remote handoff to local Devin" — gates send_to_local_devin. */
     devinHandoff: boolean;
+    /** Second Brain index status (FTS5 + embeddings over approved folders). */
+    secondBrain: {
+      enabled: boolean;
+      indexing: boolean;
+      files: number;
+      chunks: number;
+      lastIndexedAt?: string;
+      embedder: "ready" | "fts-only" | "loading";
+    };
   };
   mobileBridge: {
     enabled: boolean;
@@ -340,6 +349,44 @@ export interface PreviewPayload {
   afterText?: string;
   title?: string;
   content?: string;
+}
+
+/** One declared input field on a skill (rendered as a form control). */
+export interface SkillInput {
+  name: string;
+  label?: string;
+  type?: string;
+  required?: boolean;
+  default?: string;
+}
+
+/** A shareable Markdown workflow — repo `skills/` + `~/.localcrew/skills/`. */
+export interface Skill {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  mode: Mode;
+  requiresLocalBrain: boolean;
+  inputs: SkillInput[];
+  prompt: string;
+  builtin: boolean;
+  custom: boolean;
+  file: string;
+  /** True when requiresLocalBrain && a cloud brain is active. */
+  locked?: boolean;
+}
+
+/** Live Second Brain index status from GET /api/rag/status. */
+export interface RagStatus {
+  enabled: boolean;
+  indexing: boolean;
+  files: number;
+  chunks: number;
+  lastIndexedAt?: string;
+  embedder: "ready" | "fts-only" | "loading";
+  progress?: { filesDone: number; filesTotal: number; currentFile?: string };
+  allowedPaths?: string[];
 }
 
 /** Live sub-agent card state for the right split-pane. */

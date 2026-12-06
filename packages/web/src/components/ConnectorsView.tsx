@@ -1,4 +1,4 @@
-import { Copy, FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Plus, Send, Smartphone, Trash2, Unplug, Workflow } from "lucide-react";
+import { Brain, Copy, FolderLock, Globe, KeyRound, Loader2, Lock, Plug, Plus, RefreshCw, Search, Send, Smartphone, Trash2, Unplug, Workflow } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ConnectorState } from "../types";
@@ -61,9 +61,18 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
   const [mbPublicUrl, setMbPublicUrl] = useState("");
   const [mbTunnelToken, setMbTunnelToken] = useState("");
   const [copied, setCopied] = useState(false);
+  const [rag, setRag] = useState<import("../types").RagStatus | null>(null);
 
   const refresh = () => void api.connectors().then(setState).catch(() => undefined);
   useEffect(refresh, [refreshKey]);
+  // Live Second Brain status — poll faster while an index run is in flight.
+  useEffect(() => {
+    const tick = () => void api.ragStatus().then(setRag).catch(() => undefined);
+    tick();
+    const t = setInterval(tick, rag?.indexing ? 1500 : 8000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey]);
   useEffect(() => {
     if (state) setPathsText(state.localMac.allowedPaths.join("\n"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -274,6 +283,46 @@ export function ConnectorsView({ refreshKey }: { refreshKey: number }) {
               className="h-4 w-4 accent-indigo-600 disabled:opacity-40"
             />
           </label>
+          <div className="mt-3 rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-700">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2 text-sm">
+                <Search size={14} className="text-indigo-500" />
+                Second Brain index
+                {rag?.embedder === "ready" && <Badge tone="green">semantic</Badge>}
+              </span>
+              <label className="flex items-center gap-1.5 text-xs text-zinc-500">
+                <input
+                  type="checkbox"
+                  checked={mac.secondBrain?.enabled ?? true}
+                  disabled={busy}
+                  onChange={(e) => void act(() => api.setLocalMac({ secondBrain: e.target.checked }))}
+                  className="h-3.5 w-3.5 accent-indigo-600 disabled:opacity-40"
+                />
+                Enabled
+              </label>
+            </div>
+            <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              {rag?.indexing ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 size={11} className="animate-spin" />
+                  Indexing {rag.progress?.filesDone ?? 0}/{rag.progress?.filesTotal ?? "?"} files
+                  {rag.progress?.currentFile ? ` — ${rag.progress.currentFile.split("/").pop()}` : ""}
+                </span>
+              ) : rag ? (
+                `Indexed ${rag.files} docs · ${rag.chunks} chunks${rag.lastIndexedAt ? ` · last ${new Date(rag.lastIndexedAt).toLocaleDateString()}` : " · never indexed"}${rag.embedder === "ready" ? " · semantic search on" : ""}`
+              ) : (
+                "Local FTS5 index over your approved folders — powers semantic_search_files"
+              )}
+            </p>
+            <button
+              disabled={busy || !(mac.secondBrain?.enabled ?? true)}
+              onClick={() => void act(() => api.reindexRag())}
+              className={`${btnCls} mt-2 border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800`}
+            >
+              <RefreshCw size={12} className={rag?.indexing ? "animate-spin" : ""} />
+              {rag?.indexing ? "Indexing…" : "Re-index Now"}
+            </button>
+          </div>
           <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
             The agent can only touch these directories — nothing else on this Mac. Tools are suspended
             automatically while a cloud brain is active.

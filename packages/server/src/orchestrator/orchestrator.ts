@@ -614,6 +614,8 @@ export async function runChat(opts: RunChatOptions): Promise<RunResult> {
         return `Scanning ${a.directory ? base(a.directory) : "approved folders"}…`;
       case "search_local_files":
         return `Searching for "${String(a.query ?? "")}"…`;
+      case "semantic_search_files":
+        return `Searching local Second Brain for "${String(a.query ?? "").slice(0, 50)}"…`;
       case "read_local_file":
       case "read_word_doc":
         return `Reading ${base(a.path)}…`;

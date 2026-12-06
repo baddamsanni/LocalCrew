@@ -131,6 +131,54 @@ renders Download Copy / Reveal in Finder / View Diff.
 `POST /api/system/open` shells out to the OS file handler;
 `POST /api/system/reveal-file` runs `open -R` on an allowlisted path.
 
+## Second Brain — Local Semantic Search (`rag/localIndex.ts`)
+
+`LocalBrainIndex` maintains `~/.localcrew/index/brain.db` via `node:sqlite`
+(Node ≥22 built-in — zero native deps):
+
+- `files(path PK, mtimeMs, sizeBytes, indexedAt, chunkCount)` — incremental
+  skip: unchanged files are stat-compared and never re-extracted.
+- `chunks_fts` — FTS5 virtual table (`filePath, chunkIndex, content`,
+  `porter unicode61`) for BM25 keyword retrieval.
+- `chunk_embeddings(chunkKey PK, vector BLOB)` — Float32 vectors, L2-normalized
+  at write time so dot-product = cosine similarity.
+
+Indexing walks only `connectors.localMac.allowedPaths`, matching
+`.md/.txt/.csv/.json/.pdf/.docx` (pdf via `pdf-parse`, docx via `mammoth`),
+chunking at ~400 tokens with 50-token overlap, skipping binaries/NUL bytes,
+`node_modules`, `.git`, and files >20 MB. `GET /api/rag/status` reports
+counts/last-indexed/progress; `POST /api/rag/reindex` rescans (async).
+`connectors.localMac.secondBrain: false` disables the feature.
+
+Retrieval is hybrid: BM25 leg + optional vector leg fused with Reciprocal
+Rank Fusion (k=60), capped at topK=5 hits within ~2,000 tokens total so
+`n_ctx` never overflows. Embeddings come from a dedicated embedding GGUF
+auto-detected in `~/.localcrew/models/` (e.g. nomic-embed-text); when absent
+or the chat model exposes no embedding context, the indexer degrades to
+FTS5-only (`embedder: "fts-only"`) without errors.
+
+The `semantic_search_files({query, folder?, topK?})` tool spec is
+`requiresLocalBrain: true` — invisible and refused on cloud brains — and its
+`folder` arg is validated against `allowedPaths` before hitting the index.
+Live `event: status` steps ("Searching Second Brain…") surface in the
+Thinking drawer.
+
+## Skills Library (`skills.ts` + `skills/*.md`)
+
+Dual-directory loader: repo-root `skills/*.md` (built-ins) +
+`~/.localcrew/skills/*.md` (user skills override built-ins by `id`). Each file
+is YAML frontmatter (`id, title, description, icon, mode, requiresLocalBrain,
+inputs[]`) + a Markdown prompt body with `{{var}}` interpolation.
+
+- `GET /api/skills` — all skills; `locked: true` when
+  `requiresLocalBrain && provider !== "local"`.
+- `POST /api/skills` — writes a custom skill to `~/.localcrew/skills/<id>.md`.
+- `DELETE /api/skills/:id` — removes user skills only (built-ins return 403).
+
+Web: empty-chat skills grid + `⚡ Skills` picker; skills with `inputs` open an
+inline form, then switch the composer `mode` and stream execution.
+`+ Create Skill` saves recurring workflows as new `.md` files.
+
 ## Remote Mobile MCP Bridge (`mcpServer.ts` + `links.ts` + `connectors/devinBridge.ts`)
 
 - `POST /mcp` — Streamable-HTTP MCP server (JSON-RPC: `initialize`,
