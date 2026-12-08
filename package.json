@@ -1,8 +1,8 @@
 {
   "name": "localcrew",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Zero-dependency, one-command local multi-agent desktop web app powered by local GGUF models",
+  "description": "Zero-dependency, privacy-first local AI workspace and 3-agent team studio powered by local GGUF models",
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -22,5 +22,22 @@
   },
   "devDependencies": {
     "concurrently": "^10.1.0"
-  }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baddamsanni/tinycrew.git"
+  },
+  "keywords": [
+    "local-ai",
+    "gguf",
+    "llama-cpp",
+    "gemma",
+    "agents",
+    "kanban",
+    "rag",
+    "privacy",
+    "offline-ai",
+    "node-llama-cpp"
+  ]
 }

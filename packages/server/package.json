@@ -1,6 +1,6 @@
 {
   "name": "@localcrew/server",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Local HTTP/SSE backend: hardware detection, GGUF downloader, node-llama-cpp runtime, SQLite persistence",
   "type": "module",
   "main": "./dist/api.js",
@@ -41,5 +41,7 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.0",
     "vitest": "^5.1.2"
-  }
+  },
+  "private": true,
+  "license": "MIT"
 }

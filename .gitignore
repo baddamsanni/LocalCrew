@@ -6,4 +6,16 @@ public/
 *.log
 .env
 .env.*
+*.db
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.p12
+scratch/
+qa/tmp/
+tmp/
 gemma-4-E4B-it/
+localcrew-*.tgz
+packages/cli/README.md
+packages/cli/LICENSE

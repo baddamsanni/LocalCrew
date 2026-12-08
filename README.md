@@ -1,114 +1,94 @@
-# localcrew
+<div align="center">
 
-A zero-dependency, one-command local multi-agent desktop web app. `npx localcrew`
-detects your hardware, downloads the right local GGUF model (or connects an
-OpenRouter/OpenAI-compatible API key), loads it with `node-llama-cpp`, and opens
-a LibreChat-style 3-agent workspace in your browser — no Ollama, no Docker, no
-MongoDB, no Python, no sign-ins.
+# LocalCrew
 
+**Zero-dependency, privacy-first local AI workspace & 3-agent team studio.**<br>
+Run Gemma locally via `node-llama-cpp`—no Ollama, no Docker, no Python.
+
+[![npm version](https://img.shields.io/npm/v/localcrew.svg)](https://www.npmjs.com/package/localcrew)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-252%20passing-brightgreen.svg)](#)
+
+```bash
+npx localcrew@latest
 ```
-[ npx localcrew ] → detect hardware → pick brain (local GGUF or API key)
-→ three lifecycle modes: Q&A / Agent / Builder (3 sub-agents in a side pane)
-→ live token streaming over SSE → chats + agent notes persist to
-~/.localcrew/workspace/
-```
+
+Opens at http://localhost:4123 in under 60 seconds.
+
+<!-- Replace with a 30-second demo GIF or GitHub-hosted MP4 -->
+<!-- ![LocalCrew Demo](assets/demo.gif) -->
+
+</div>
+
+## Why LocalCrew?
+
+Most local AI tools make you install Ollama, Docker, and Python, then leave you with a plain chat box. LocalCrew ships as a single Node.js/TypeScript command that turns your machine into a private, everyday AI workstation:
+
+- **One-command setup:** Hardware-aware GGUF model recommendations (`node-llama-cpp` + Metal GPU acceleration), plus plug-and-play support for any local `.gguf` file on disk.
+- **Strict local-brain privacy lock:** Switch freely between local Gemma weights and Cloud APIs (OpenRouter, OpenAI, Anthropic, Gemini). The instant a Cloud API is active, local filesystem, document, RAM, and device tools are automatically locked and stripped.
+- **Builder team studio:** A durable SQLite Kanban board (Needs You → Backlog → In Progress → Review → Done) with code-enforced delegation limits, shared `team_memory`, and mandatory verification gates—all running on a single loaded model in RAM.
+- **Local “Second Brain”:** Incrementally indexes allowlisted folders (`.md`, `.txt`, `.pdf`, `.docx`, `.csv`, `.json`) with SQLite FTS5 for offline semantic + keyword search.
+- **Word & PDF editing:** Paragraph-indexed `.docx` XML patching preserves fonts and styles (with optional Tracked Changes and timestamped backups), plus 2-track PDF editing and side-by-side diffs.
+- **Universal “Boss Alert” watchdog:** Never stops silently. Classifies every non-normal stop (`max_tokens`, `context_full`, `premature_stop`, `stream_timeout_or_stall`) with 1-click Continue, Compact & Retry, or Retry.
+- **Cross-device mobile bridges:** Pull desktop files to your phone over a Bearer-authenticated Remote MCP server (with 15-minute signed download links) or Telegram Bridge.
+
+## How LocalCrew Compares
+
+| Feature | LocalCrew | Ollama + Open WebUI | LM Studio | Claude Desktop |
+|---|---:|---:|---:|---:|
+| 1-command `npx` install (no Docker/Python) | ✅ | ❌ | ❌ | ❌ |
+| Built-in 3-agent Kanban Builder Board | ✅ | ❌ | ❌ | ❌ |
+| Auto local-tool lockout on Cloud API switch | ✅ | ❌ | ❌ | ❌ |
+| Local SQLite Second Brain (RAG over folders) | ✅ | Partial | ❌ | ❌ |
+| In-place `.docx` / `.pdf` editing + diffs | ✅ | ❌ | ❌ | ❌ |
+| Remote Mobile MCP + signed download links | ✅ | ❌ | ❌ | ❌ |
 
 ## Quickstart
 
 ```bash
+npx localcrew@latest
+```
+
+1. **Auto-detect hardware:** LocalCrew inspects your RAM and recommends the right Gemma GGUF quantization—or auto-discovers `.gguf` files already in `~/.localcrew/models/` and `~/Downloads/`.
+2. **Pick your mode:**
+   - **Q&A** — fast single-turn answers with live web search and local Second Brain lookup.
+   - **Agent** — multi-step tool execution with human-in-the-loop Approve / Deny cards.
+   - **Builder** — durable 3-agent Kanban board (Dev Crew, Research Squad, Everyday Ops) with automatic Markdown reports saved to `~/.localcrew/workspace/notes/`.
+3. **Run 1-click everyday skills:** Launch built-in workflows—Tailor Resume `.docx`, PDF Red-Flag Checker, Tidy Downloads, Deep Research Dossier, and Daily Briefing—from the home screen.
+
+## Contribute a Skill in 1 PR
+
+Everyday workflows live as plain Markdown files in `skills/` (and user overrides in `~/.localcrew/skills/`). Add a new skill by opening a PR with a single `.md` file:
+
+```markdown
+---
+id: my-workflow
+title: My Everyday Workflow
+description: Short description of what this skill does.
+mode: Agent
+requiresLocalBrain: true
+inputs:
+  - name: targetFile
+    label: File name
+    type: text
+    required: true
+---
+Locate {{targetFile}} in my workspace, summarize the key action items, and save a clean note.
+```
+
+## Local Development
+
+```bash
+git clone https://github.com/baddamsanni/tinycrew.git
+cd tinycrew
 npm install
 npm run build
-npm start          # → http://localhost:4123 (auto-opens your browser)
+npm test
+npm start
 ```
 
-For development with hot reload:
+Requires Node.js 22.13 or newer.
 
-```bash
-npm run dev        # server (tsx watch :4123) + web (vite :5173, /api proxied)
-```
+## License
 
-Requires Node.js ≥ 22.13 (uses built-in `node:sqlite` — zero native deps).
-
-## Packages
-
-| Package             | Purpose |
-|---------------------|---------|
-| `packages/cli`      | `npx` entrypoint. Initializes `~/.localcrew/`, finds a free port (4123+), starts the server, opens the browser. Flags: `--port=`, `--no-browser`. |
-| `packages/server`   | Fastify + SSE backend. Hardware detection, RAM-based model tier matrix, resumable HF GGUF downloader, hybrid `LLMProvider` layer (local `node-llama-cpp` + OpenRouter), 3-agent orchestrator, filesystem workspace, SQLite persistence. |
-| `packages/web`      | React + Vite + Tailwind + Lucide UI styled after LibreChat: collapsible rail (chats + notes nav), top-bar brain & model selectors, segmented Q&A/Agent/Builder mode toggle, VS Code-style right sub-agent pane, dark/light mode, setup modal, notes browser. |
-
-## Lifecycle modes
-
-`POST /api/chat/stream` accepts `mode: "qa" | "agent" | "builder"` over the
-active `LLMProvider`:
-
-- **Q&A** — one fast conversational turn; no tasks, no notes, no sub-agents.
-- **Agent** — one structured autonomous turn (asks a brief clarifying question
-  only if critical info is missing); the deliverable is saved as a Markdown note.
-- **Builder** — a durable, board-driven team studio: the Team Lead decomposes
-  the request into a mission on a persistent SQLite board (`~/.localcrew/board.db`),
-  specialist teammates (Researcher / Builder / Reviewer) claim cards atomically,
-  share `team_memory`, and every card passes a Reviewer verification gate before
-  Done — failures become **Needs You** cards with Retry / Approve / Override.
-  Guardrails are enforced in code (depth ≤ 2, fan-out ≤ 6, ≤ 12 tasks, token
-  budget auto-pause). The right pane shows a live 4-tab Team Board (Kanban /
-  Thinking / Memory / Teammates with 1-on-1 chat) across three presets — Dev
-  Crew, Research Squad, Everyday Ops. Missions survive restarts and resume via
-  `POST /api/builder/missions/:id/resume`; the polished output is posted to the
-  main chat and saved as a Markdown note.
-
-Durable artifacts (messages, tasks, chats, notes) go over the `GET /api/events` bus.
-
-## Hybrid brains
-
-- **Local:** one `.gguf` loaded via `node-llama-cpp`, hot-swappable.
-- **OpenRouter / OpenAI-compatible:** API key + model id + base URL stored in
-  `~/.localcrew/config.json` (set in the UI Settings modal). Switch brains any
-  time from the top-bar selector — no restart needed.
-
-## Local workspace
-
-`~/.localcrew/workspace/` (customizable in Settings):
-
-- `chats/` — every conversation persisted as JSON + index; sessions reload into
-  the left rail automatically.
-- `notes/YYYY-MM-DD-<slug>.md` — after every completed crew run, a Markdown note
-  with YAML frontmatter (`title`, `date`, `agents_involved`, `model_used`,
-  `session_id`, `tags`) is saved automatically and browsable in the Notes view
-  (search, tag/date filters, copy/export, reveal-in-folder).
-
-## Model tier matrix
-
-| Hardware | Recommended | Also selectable |
-|---|---|---|
-| < 8 GB RAM | Gemma 3 4B (Q4_K_M, ~2.8 GB) | — |
-| 8–15 GB RAM | Gemma 4 E4B (Q4_K_M, ~5.1 GB) | 4B |
-| 16–23 GB RAM | Gemma 4 12B (Q4_K_M, ~6.6 GB) | 4B, E4B, 26B-A4B MoE (20 GB+) |
-| ≥ 24 GB RAM | Gemma 4 26B A4B MoE (Q4_K_M, ~15.9 GB) | all of the above + 31B Dense (~18.3 GB) |
-
-Model URLs live in one registry — `packages/server/src/models.config.ts` —
-using public Gemma IT GGUFs for now. To ship custom fine-tuned models,
-update `url` / `fileName` / `sha256` there.
-
-## API sketch
-
-- `GET /api/hardware` — specs + tier selection + model cards
-- `GET /api/events` — global SSE bus (downloads, engine, agent messages, tasks, chats, notes, providers)
-- `POST /api/chat/stream` — run the crew; response is a run-scoped SSE stream
-- `GET/POST /api/provider` — list/switch brains · `GET/POST /api/settings`
-- `POST /api/models/download` / `switch` / `unload`
-- `GET /api/chats` · `GET/DELETE /api/chats/:id`
-- `GET /api/notes?q=&tag=&date=` · `GET /api/notes/:file` · `POST /api/workspace/reveal`
-- `GET /api/tasks` · `PATCH /api/tasks/:id` · `GET /api/messages`
-
-## Environment
-
-- `LOCALCREW_HOME` — state dir (default `~/.localcrew`)
-- `LOCALCREW_PORT` — preferred port (default `4123`)
-- `LOCALCREW_NO_BROWSER=1` — don't auto-open the browser
-
-## Tests
-
-```bash
-npm test   # vitest — tier matrix, DB, orchestrator state machine, workspace persistence
-```
+MIT © LocalCrew Contributors

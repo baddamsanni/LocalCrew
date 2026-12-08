@@ -46,6 +46,8 @@ export interface ServerOptions {
   dbPath?: string;
   modelsDir?: string;
   webRoot?: string;
+  /** Actual bound port — used for localhost/mobile bridge URLs when the CLI falls back from 4123. */
+  port?: number;
   /** Test hooks — shorten the watchdog/heartbeat timings in integration tests. */
   stallMs?: number;
   heartbeatMs?: number;
@@ -327,7 +329,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
   };
 
   // ---- Remote Mobile MCP Bridge + signed file links + tunnel ----------------
-  const port = Number(process.env.LOCALCREW_PORT ?? 4123);
+  const port = opts.port ?? Number(process.env.LOCALCREW_PORT ?? 4123);
   const links = new SignedLinkStore(
     config.get().connectors.mobileBridge.linkSecret,
     (p) => macTools.isAllowed(p),
@@ -1969,7 +1971,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<BuildResult
 }
 
 export async function startServer(port = 4123, host = "127.0.0.1"): Promise<BuildResult & { url: string }> {
-  const result = await buildServer();
+  const result = await buildServer({ port });
   await result.app.listen({ port, host });
   return { ...result, url: `http://localhost:${port}` };
 }

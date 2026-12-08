@@ -1,7 +1,7 @@
 {
   "name": "localcrew",
-  "version": "0.1.0",
-  "description": "Zero-dependency local multi-agent desktop web app — one command, local GGUF models, no Ollama/Docker",
+  "version": "1.0.0",
+  "description": "Zero-dependency, privacy-first local AI workspace and 3-agent team studio powered by local GGUF models",
   "type": "module",
   "bin": {
     "localcrew": "bin/localcrew.js"
@@ -15,16 +15,48 @@
   },
   "scripts": {
     "dev": "tsx src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/bundle-server.mjs",
     "start": "node bin/localcrew.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "@localcrew/server": "0.1.0"
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
+    "@mozilla/readability": "^0.6.0",
+    "docx": "^9.16.2",
+    "fast-xml-parser": "^5.12.1",
+    "fastify": "^5.12.8",
+    "jsdom": "^31.0.1",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.0",
+    "node-llama-cpp": "^3.22.4",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^2.4.5",
+    "playwright-core": "^1.65.2",
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
+    "@localcrew/server": "1.0.0",
     "@types/node": "^24.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.0"
-  }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baddamsanni/tinycrew.git"
+  },
+  "keywords": [
+    "local-ai",
+    "gguf",
+    "llama-cpp",
+    "gemma",
+    "agents",
+    "kanban",
+    "rag",
+    "privacy",
+    "offline-ai",
+    "node-llama-cpp"
+  ]
 }
