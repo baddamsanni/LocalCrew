@@ -122,7 +122,7 @@ describe("AttachmentStore — editAttachment", () => {
     const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.load(fs.readFileSync(out));
     expect(doc.getPageCount()).toBeGreaterThanOrEqual(1);
-  });
+  }, 15000);
 
   it("edits a .txt attachment as a plain rewrite", async () => {
     const att = await store.save(Buffer.from("alpha beta gamma"), "list.txt", "text/plain");

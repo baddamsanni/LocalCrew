@@ -314,8 +314,9 @@ export class LocalMacTools {
 
     const apps = new Map<string, { memoryMb: number; processCount: number }>();
     try {
-      // Sorted by RSS desc. `comm` is the executable name/path — no args needed.
-      const out = execFileSync("ps", ["-Aceo", "pid,rss,comm", "-r"], {
+      // Portable across macOS and Linux; sorting happens in JS below.
+      // `comm` is the executable name/path — no args needed.
+      const out = execFileSync("ps", ["-eo", "pid,rss,comm"], {
         encoding: "utf8",
         timeout: 5000,
         maxBuffer: 4 * 1024 * 1024,
