@@ -34,5 +34,8 @@
   "homepage": "https://github.com/baddamsanni/LocalCrew",
   "bugs": {
     "url": "https://github.com/baddamsanni/LocalCrew/issues"
+  },
+  "optionalDependencies": {
+    "@rolldown/binding-linux-x64-gnu": "1.3.4"
   }
 }
