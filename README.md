@@ -7,7 +7,7 @@ Run Gemma locally via `node-llama-cpp`—no Ollama, no Docker, no Python.
 
 [![npm version](https://img.shields.io/npm/v/localcrew.svg)](https://www.npmjs.com/package/localcrew)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-252%20passing-brightgreen.svg)](#)
+[![CI](https://github.com/baddamsanni/LocalCrew/actions/workflows/ci.yml/badge.svg)](https://github.com/baddamsanni/LocalCrew/actions/workflows/ci.yml)
 
 ```bash
 npx localcrew@latest
@@ -15,8 +15,7 @@ npx localcrew@latest
 
 Opens at http://localhost:4123 in under 60 seconds.
 
-<!-- Replace with a 30-second demo GIF or GitHub-hosted MP4 -->
-<!-- ![LocalCrew Demo](assets/demo.gif) -->
+<!-- Demo assets are intentionally commented out until recorded. See the Demo section below. -->
 
 </div>
 
@@ -31,6 +30,20 @@ Most local AI tools make you install Ollama, Docker, and Python, then leave you 
 - **Word & PDF editing:** Paragraph-indexed `.docx` XML patching preserves fonts and styles (with optional Tracked Changes and timestamped backups), plus 2-track PDF editing and side-by-side diffs.
 - **Universal “Boss Alert” watchdog:** Never stops silently. Classifies every non-normal stop (`max_tokens`, `context_full`, `premature_stop`, `stream_timeout_or_stall`) with 1-click Continue, Compact & Retry, or Retry.
 - **Cross-device mobile bridges:** Pull desktop files to your phone over a Bearer-authenticated Remote MCP server (with 15-minute signed download links) or Telegram Bridge.
+
+## Demo
+
+Place public launch media in `assets/` and uncomment the slots that match your files:
+
+```markdown
+![LocalCrew home screen](assets/home.png)
+![Builder board](assets/builder-board.png)
+![LocalCrew 30-second demo](assets/demo.gif)
+```
+
+<!-- MP4 alternative:
+<video src="assets/demo.mp4" controls width="720"></video>
+-->
 
 ## How LocalCrew Compares
 
@@ -76,11 +89,18 @@ inputs:
 Locate {{targetFile}} in my workspace, summarize the key action items, and save a clean note.
 ```
 
+## Documentation
+
+- [Architecture](docs/architecture.md) — monorepo layout, orchestration, SSE events, tools, connectors, privacy invariants, and persistence.
+- [Crew Capabilities](docs/crew-capabilities.md) — execution modes, agent roles, connectors, document tooling, and skills.
+- [Benchmarks & Release QA](docs/benchmarks.md) — scrubbed performance measurements and release verification summary.
+- [Contributing](CONTRIBUTING.md) — local setup, pull requests, and how to add a Markdown skill.
+
 ## Local Development
 
 ```bash
-git clone https://github.com/baddamsanni/tinycrew.git
-cd tinycrew
+git clone https://github.com/baddamsanni/LocalCrew.git
+cd LocalCrew
 npm install
 npm run build
 npm test

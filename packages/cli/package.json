@@ -45,7 +45,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/baddamsanni/tinycrew.git"
+    "url": "git+https://github.com/baddamsanni/LocalCrew.git"
   },
   "keywords": [
     "local-ai",
@@ -58,5 +58,9 @@
     "privacy",
     "offline-ai",
     "node-llama-cpp"
-  ]
+  ],
+  "homepage": "https://github.com/baddamsanni/LocalCrew",
+  "bugs": {
+    "url": "https://github.com/baddamsanni/LocalCrew/issues"
+  }
 }

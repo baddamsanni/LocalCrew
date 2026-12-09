@@ -43,5 +43,13 @@
     "vitest": "^5.1.2"
   },
   "private": true,
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baddamsanni/LocalCrew.git"
+  },
+  "homepage": "https://github.com/baddamsanni/LocalCrew",
+  "bugs": {
+    "url": "https://github.com/baddamsanni/LocalCrew/issues"
+  }
 }
